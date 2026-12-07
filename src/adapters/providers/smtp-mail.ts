@@ -84,7 +84,7 @@ export function createSmtpMailSender(config: SmtpMailConfig): MailSender {
         ].join('\r\n');
 
         const dataReply = await sendCommand(socket, `${dotStuff(raw)}\r\n.`, 250);
-        await sendCommand(socket, 'QUIT', 221).catch(() => undefined);
+        socket.write('QUIT\r\n');
         const idMatch = dataReply.match(/queued as (\S+)/i);
         return { providerId: idMatch?.[1] ?? dataReply };
       } finally {

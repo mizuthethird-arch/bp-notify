@@ -21,7 +21,7 @@ export async function startNotifyConsumer(options: NotifyConsumerOptions): Promi
     pool: options.pool,
     mailSender: options.mailSender,
     venueId: options.venueId,
-    recipientSalt: options.recipientSalt,
+    recipientSalt: options.recipientSalt ?? '',
   });
 
   return consume({

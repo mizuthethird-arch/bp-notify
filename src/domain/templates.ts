@@ -28,7 +28,9 @@ function interpolate(text: string, variables: Record<string, string>, escape: bo
 
 /** Renders subject, HTML (with escaped variables), and plain text from a template. */
 export function renderTemplate(template: RawTemplate, variables: Record<string, string>): RenderedTemplate {
-  const subject = interpolate(template.subject, variables, false).replace(/[\r\n]+/g, ' ').trim();
+  const subject = interpolate(template.subject, variables, false)
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
   const html = interpolate(template.body, variables, true);
   const text = interpolate(template.body, variables, false).replace(/<[^>]+>/g, '');
   return { subject, html, text };

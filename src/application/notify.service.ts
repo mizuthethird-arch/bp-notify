@@ -11,11 +11,7 @@ import {
 } from '../domain/events.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../domain/retry.js';
 import { renderTemplate } from '../domain/templates.js';
-import {
-  deleteConsentsByCustomer,
-  hasMarketingConsent,
-  upsertConsent,
-} from '../infrastructure/consents.repository.js';
+import { deleteConsentsByCustomer, hasMarketingConsent, upsertConsent } from '../infrastructure/consents.repository.js';
 import {
   deleteNotificationsByCustomer,
   getNotificationAttempts,

@@ -3,7 +3,9 @@ import { escapeHtml, renderTemplate } from '../src/domain/templates.js';
 
 describe('templates', () => {
   it('escapes HTML special characters in variables', () => {
-    expect(escapeHtml(`<script>alert("x'&")</script>`)).toBe('&lt;script&gt;alert(&quot;x&#39;&amp;&quot;)&lt;/script&gt;');
+    expect(escapeHtml(`<script>alert("x'&")</script>`)).toBe(
+      '&lt;script&gt;alert(&quot;x&#39;&amp;&quot;)&lt;/script&gt;',
+    );
   });
 
   it('renders HTML with escaped variables and strips newlines from subject', () => {

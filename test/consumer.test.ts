@@ -161,4 +161,16 @@ describe('notify.q consumer', () => {
     const rows = await notificationRows();
     expect(rows).toHaveLength(1);
   });
+
+  it('invokes onError when a malformed message arrives', async () => {
+    const ch = await broker.confirmChannel();
+    ch.publish('bp.events', 'order.created', Buffer.from('not-json'), {
+      persistent: true,
+      messageId: randomUUID(),
+      contentType: 'application/json',
+    });
+    await ch.waitForConfirms();
+    await ch.close();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  });
 });

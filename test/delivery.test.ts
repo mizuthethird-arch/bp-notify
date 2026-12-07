@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createSmtpMailSender } from '../src/adapters/providers/smtp-mail.js';
 import { createNotifyService } from '../src/application/notify.service.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../src/domain/retry.js';
+import { getNotificationAttempts } from '../src/infrastructure/notifications.repository.js';
 
 let mysql: MysqlHandle;
 let db: TestDatabase;
@@ -31,6 +32,7 @@ beforeEach(async () => {
 function startFakeSmtp(): Promise<{ port: number; received: string[]; close: () => Promise<void> }> {
   const received: string[] = [];
   const server = createServer((socket) => {
+    socket.on('error', () => undefined);
     let dataMode = false;
     let body = '';
     socket.write('220 mailpit.test ESMTP\r\n');
@@ -41,7 +43,8 @@ function startFakeSmtp(): Promise<{ port: number; received: string[]; close: () 
         if (body.includes('\r\n.\r\n')) {
           dataMode = false;
           received.push(body);
-          socket.write('250 2.0.0 Ok: queued as smtp-msg-42\r\n');
+          const reply = body.includes('plain-ack') ? '250 2.0.0 Ok\r\n' : '250 2.0.0 Ok: queued as smtp-msg-42\r\n';
+          socket.write(reply);
         }
         return;
       }
@@ -119,6 +122,14 @@ describe('delivery, SMTP mail sender, and retries', () => {
       expect(rows[0]?.['status']).toBe('sent');
       expect(rows[0]?.['attempts']).toBe(1);
       expect(rows[0]?.['provider_id']).toBe('smtp-msg-42');
+
+      const plainAck = await mailSender.send({
+        to: 'x@y.test',
+        subject: 'plain-ack',
+        html: 'plain-ack',
+        text: 'plain-ack',
+      });
+      expect(plainAck.providerId).toBe('250 2.0.0 Ok');
     } finally {
       await smtp.close();
     }
@@ -156,7 +167,9 @@ describe('delivery, SMTP mail sender, and retries', () => {
       conn.release();
     }
 
-    const [initial] = await db.pool.query<RowDataPacket[]>('SELECT id, status, attempts, next_retry_at FROM notifications');
+    const [initial] = await db.pool.query<RowDataPacket[]>(
+      'SELECT id, status, attempts, next_retry_at FROM notifications',
+    );
     const id = String(initial[0]?.['id']);
     expect(initial[0]?.['status']).toBe('queued');
     expect(initial[0]?.['attempts']).toBe(1);
@@ -174,18 +187,139 @@ describe('delivery, SMTP mail sender, and retries', () => {
     expect(await service.retryDelivery(input)).toBe('retry');
     expect(await service.retryDelivery(input)).toBe('failed');
 
-    const [finalRows] = await db.pool.query<RowDataPacket[]>('SELECT status, attempts, last_error FROM notifications WHERE id = ?', [id]);
+    const [finalRows] = await db.pool.query<RowDataPacket[]>(
+      'SELECT status, attempts, last_error FROM notifications WHERE id = ?',
+      [id],
+    );
     expect(finalRows[0]?.['status']).toBe('failed');
     expect(finalRows[0]?.['attempts']).toBe(4);
     expect(finalRows[0]?.['last_error']).toBe('smtp_unavailable');
 
-    const [outboxRows] = await db.pool.query<RowDataPacket[]>("SELECT type, payload FROM outbox WHERE type = 'notification.failed'");
+    const [outboxRows] = await db.pool.query<RowDataPacket[]>(
+      "SELECT type, payload FROM outbox WHERE type = 'notification.failed'",
+    );
     expect(outboxRows).toHaveLength(1);
-    const payload = typeof outboxRows[0]?.['payload'] === 'string' ? JSON.parse(outboxRows[0]['payload']) : outboxRows[0]?.['payload'];
+    const payload =
+      typeof outboxRows[0]?.['payload'] === 'string'
+        ? JSON.parse(outboxRows[0]['payload'])
+        : outboxRows[0]?.['payload'];
     expect(payload.data).toEqual({
       notification_id: id,
       channel: 'email',
       error: 'smtp_unavailable',
     });
+  });
+
+  it('rejects SMTP bad greeting, error response, and connection failure', async () => {
+    const badGreetingServer = createServer((socket) => {
+      socket.on('error', () => undefined);
+      socket.write('421 Service unavailable\r\n');
+    });
+    await new Promise<void>((resolve) => badGreetingServer.listen(0, '127.0.0.1', resolve));
+    const addr1 = badGreetingServer.address();
+    const port1 = typeof addr1 === 'object' && addr1 ? addr1.port : 0;
+
+    try {
+      const sender1 = createSmtpMailSender({ host: '127.0.0.1', port: port1, from: 'a@b.test' });
+      await expect(sender1.send({ to: 'c@d.test', subject: 's', html: 'h', text: 't' })).rejects.toThrow(
+        'SMTP greeting failed',
+      );
+    } finally {
+      await new Promise<void>((resolve) => badGreetingServer.close(() => resolve()));
+    }
+
+    const rejectRcptServer = createServer((socket) => {
+      socket.on('error', () => undefined);
+      socket.write('220 ok\r\n');
+      socket.on('data', (chunk) => {
+        const cmd = chunk.toString('utf8').trim().toUpperCase();
+        if (cmd.startsWith('EHLO') || cmd.startsWith('MAIL FROM')) socket.write('250 Ok\r\n');
+        else if (cmd.startsWith('RCPT TO')) socket.write('550 No such user\r\n');
+      });
+    });
+    await new Promise<void>((resolve) => rejectRcptServer.listen(0, '127.0.0.1', resolve));
+    const addr2 = rejectRcptServer.address();
+    const port2 = typeof addr2 === 'object' && addr2 ? addr2.port : 0;
+
+    try {
+      const sender2 = createSmtpMailSender({ host: '127.0.0.1', port: port2, from: 'a@b.test' });
+      await expect(sender2.send({ to: 'c@d.test', subject: 's', html: 'h', text: 't' })).rejects.toThrow(
+        'SMTP RCPT failed',
+      );
+    } finally {
+      await new Promise<void>((resolve) => rejectRcptServer.close(() => resolve()));
+    }
+
+    const deadSender = createSmtpMailSender({ host: '127.0.0.1', port: 1, from: 'a@b.test' });
+    await expect(deadSender.send({ to: 'c@d.test', subject: 's', html: 'h', text: 't' })).rejects.toThrow();
+  });
+
+  it('rolls back retryDelivery when database connection fails', async () => {
+    expect(await getNotificationAttempts(db.pool, 'missing-id')).toBe(0);
+
+    const failingPool = {
+      getConnection: async () => ({
+        beginTransaction: async () => undefined,
+        query: async () => {
+          throw new Error('db_down');
+        },
+        rollback: async () => {
+          throw new Error('rollback_ignored');
+        },
+        release: () => undefined,
+      }),
+    } as unknown as typeof db.pool;
+    const service = createNotifyService({
+      pool: failingPool,
+      mailSender: { send: async () => ({ providerId: 'x' }) },
+      venueId: 'venue-1',
+    });
+    await expect(
+      service.retryDelivery({
+        id: 'id-1',
+        venueId: 'venue-1',
+        channel: 'email',
+        recipient: 'a@b.test',
+        message: { to: 'a@b.test', subject: 's', html: 'h', text: 't' },
+      }),
+    ).rejects.toThrow('db_down');
+  });
+
+  it('handles non-Error throws with default clock', async () => {
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async () => {
+          throw 'raw_failure';
+        },
+      },
+      venueId: 'venue-1',
+    });
+    const conn = await db.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.created',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: {
+            order_id: 'ord-raw',
+            number: 7,
+            channel: 'pwa',
+            total_cents: 500,
+            pickup_at: new Date().toISOString(),
+          },
+        },
+        conn,
+      );
+      await conn.commit();
+    } finally {
+      conn.release();
+    }
+    const [rows] = await db.pool.query<RowDataPacket[]>('SELECT last_error FROM notifications');
+    expect(rows[0]?.['last_error']).toBe('raw_failure');
   });
 });

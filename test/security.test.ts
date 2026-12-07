@@ -5,6 +5,8 @@ import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createNotifyService } from '../src/application/notify.service.js';
 import { extractPhoneLast3, hashRecipient, isConsentGranted } from '../src/domain/events.js';
+import { hasMarketingConsent } from '../src/infrastructure/consents.repository.js';
+import { findTemplate } from '../src/infrastructure/templates.repository.js';
 
 let mysql: MysqlHandle;
 let db: TestDatabase;
@@ -125,6 +127,96 @@ describe('notify security & privacy', () => {
       );
       expect(afterNotifications).toHaveLength(0);
       expect(afterConsents).toHaveLength(0);
+
+      // Non-ready status_changed, null reason cancelled, and null customer_id consent/erasure
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.cancelled',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: { order_id: 'ord-null-reason', reason: null, cancelled_by: null },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.status_changed',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: { order_id: 'ord-prep', from: 'confirmed', to: 'preparing', actor_kind: 'staff' },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'consent.changed',
+          occurred_at: new Date().toISOString(),
+          producer: 'customers',
+          venue_id: 'venue-1',
+          data: { customer_id: null, kind: 'marketing', granted: 'true' },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'customer.erasure_requested',
+          occurred_at: new Date().toISOString(),
+          producer: 'customers',
+          venue_id: 'venue-1',
+          data: { customer_id: null, request_id: 'req-2', due_at: new Date().toISOString() },
+        },
+        conn,
+      );
+
+      // Missing template inserts notification row without crashing when consent is granted
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'consent.changed',
+          occurred_at: new Date().toISOString(),
+          producer: 'customers',
+          venue_id: 'venue-1',
+          data: { customer_id: 'cust-2', kind: 'marketing', granted: 'true' },
+        },
+        conn,
+      );
+      const missingTplId = await service.sendMarketingNotification(conn, {
+        venueId: 'venue-1',
+        customerId: 'cust-2',
+        recipient: 'c2@example.com',
+        channel: 'email',
+        template: 'non_existent_template',
+        locale: 'gl',
+        variables: {},
+      });
+      expect(missingTplId).toBeTypeOf('string');
+
+      // Template lookup fallback to 'es' and null when missing
+      await conn.query(
+        "INSERT INTO notification_templates (`key`, channel, locale, subject, body) VALUES ('es_only', 'email', 'es', 'S', 'B')",
+      );
+      expect(await findTemplate(conn, 'es_only', 'email', 'gl')).toEqual({ subject: 'S', body: 'B' });
+      expect(await findTemplate(conn, 'no_such_key', 'email', 'gl')).toBeNull();
+      expect(await findTemplate(conn, 'no_such_key', 'email', 'es')).toBeNull();
+      expect(await hasMarketingConsent(conn, 'never-seen-customer')).toBe(false);
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'consent.changed',
+          occurred_at: new Date().toISOString(),
+          producer: 'customers',
+          venue_id: 'venue-1',
+          data: { customer_id: 'cust-revoked', kind: 'marketing', granted: 'false' },
+        },
+        conn,
+      );
+      expect(await hasMarketingConsent(conn, 'cust-revoked')).toBe(false);
 
       await conn.commit();
     } finally {
