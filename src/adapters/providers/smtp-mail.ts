@@ -36,7 +36,7 @@ async function sendCommand(socket: Socket, command: string, expectedCode: number
   socket.write(`${command}\r\n`);
   const reply = await readReply(socket);
   if (reply.code !== expectedCode) {
-    const cmdName = (command.split(' ')[0] ?? 'cmd').toLowerCase();
+    const cmdName = String(command.split(' ')[0]).toLowerCase();
     throw new Error(`smtp_${cmdName}_${String(reply.code)}`);
   }
   return reply.text;

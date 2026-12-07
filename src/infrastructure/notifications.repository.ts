@@ -92,7 +92,7 @@ export async function claimDueNotifications(tx: PoolConnection, limit = 20): Pro
     `SELECT id, venue_id, customer_id, channel, template, locale, attempts, variables
      FROM notifications
      WHERE status = 'queued' AND next_retry_at <= NOW(3)
-     ORDER BY next_retry_at ASC
+     ORDER BY next_retry_at ASC, created_at ASC, id ASC
      LIMIT ?
      FOR UPDATE SKIP LOCKED`,
     [limit],

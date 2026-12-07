@@ -3,16 +3,14 @@ import type { PoolConnection } from 'mysql2/promise';
 import {
   eventToNotificationIntent,
   extractOrderContact,
-  extractPhoneLast3,
   hashRecipient,
   isConsentGranted,
-  type Locale,
   type NotificationChannel,
   type NotificationIntent,
 } from '../domain/events.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../domain/retry.js';
 import { renderTemplate } from '../domain/templates.js';
-import { deleteConsentsByCustomer, hasMarketingConsent, upsertConsent } from '../infrastructure/consents.repository.js';
+import { deleteConsentsByCustomer, upsertConsent } from '../infrastructure/consents.repository.js';
 import {
   deleteOrderContactsByCustomer,
   findOrderContact,
@@ -46,16 +44,6 @@ export interface DeliveryInput {
   recipient: string;
   retryable: boolean;
   message: MailMessage;
-}
-
-export interface MarketingInput {
-  venueId: string;
-  customerId: string;
-  recipient: string;
-  channel: NotificationChannel;
-  template: string;
-  locale: Locale;
-  variables: Record<string, string>;
 }
 
 /**
@@ -115,12 +103,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
   async function queueIntent(
     tx: PoolConnection,
     intent: NotificationIntent,
-  ): Promise<{ id: string; job: DeliveryInput | null } | null> {
-    if (intent.isMarketing && intent.customerId) {
-      const allowed = await hasMarketingConsent(tx, intent.customerId);
-      if (!allowed) return null;
-    }
-
+  ): Promise<{ id: string; job: DeliveryInput | null }> {
     const retryable = Boolean(intent.storeVariables && intent.variables.orderId);
     const id = await insertNotification(tx, {
       venueId: intent.venueId,
@@ -212,28 +195,11 @@ export function createNotifyService(deps: NotifyServiceDeps) {
     }
 
     const queued = await queueIntent(tx, intent);
-    return queued?.job ?? null;
+    return queued.job;
   }
 
   return {
     prepareEvent,
     deliverAfterCommit,
-
-    async sendMarketingNotification(tx: PoolConnection, input: MarketingInput): Promise<string | null> {
-      const queued = await queueIntent(tx, {
-        venueId: input.venueId,
-        customerId: input.customerId,
-        recipient: input.recipient,
-        recipientHash: hashRecipient(input.recipient, salt),
-        phoneLast3: extractPhoneLast3(input.channel, input.recipient),
-        channel: input.channel,
-        template: input.template,
-        locale: input.locale,
-        isMarketing: true,
-        storeVariables: true,
-        variables: input.variables,
-      });
-      return queued?.id ?? null;
-    },
   };
 }

@@ -101,7 +101,7 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     expect(after[0]?.['next_retry_at']).toBeNull();
   });
 
-  it('fails customer.export_ready and marketing without orderId on first send failure and marks crash-window export as not_retryable', async () => {
+  it('fails customer.export_ready on first send failure and marks crash-window export as not_retryable', async () => {
     const service = createNotifyService({
       pool: db.pool,
       mailSender: {
@@ -146,40 +146,6 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     expect(expRows[0]?.['next_retry_at']).toBeNull();
     expect(expRows[0]?.['last_error']).toBe('smtp_rejected');
 
-    const conn2 = await db.pool.getConnection();
-    try {
-      await conn2.beginTransaction();
-      await service.prepareEvent(
-        {
-          id: randomUUID(),
-          type: 'consent.changed',
-          occurred_at: new Date().toISOString(),
-          producer: 'customers',
-          venue_id: 'venue-1',
-          data: { customer_id: 'cust-mkt', kind: 'marketing', granted: 'true' },
-        },
-        conn2,
-      );
-      await service.sendMarketingNotification(conn2, {
-        venueId: 'venue-1',
-        customerId: 'cust-mkt',
-        recipient: 'mkt@example.com',
-        channel: 'email',
-        template: 'order_confirmed',
-        locale: 'es',
-        variables: { orderNumber: '1', pickupAt: '14:00', totalEur: '5.00' },
-      });
-      await conn2.commit();
-    } finally {
-      conn2.release();
-    }
-
-    const [mktRows] = await db.pool.query<RowDataPacket[]>(
-      "SELECT status, attempts FROM notifications WHERE customer_id = 'cust-mkt'",
-    );
-    expect(mktRows[0]?.['status']).toBe('queued');
-    expect(mktRows[0]?.['attempts']).toBe(0);
-
     const conn3 = await db.pool.getConnection();
     try {
       await conn3.beginTransaction();
@@ -204,11 +170,78 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     const [crashExpRows] = await db.pool.query<RowDataPacket[]>(
       "SELECT status, last_error FROM notifications WHERE last_error = 'not_retryable'",
     );
-    expect(crashExpRows).toHaveLength(2);
+    expect(crashExpRows).toHaveLength(1);
     expect(crashExpRows[0]?.['status']).toBe('failed');
 
     const [outbox] = await db.pool.query<RowDataPacket[]>("SELECT id FROM outbox WHERE type = 'notification.failed'");
-    expect(outbox).toHaveLength(3);
+    expect(outbox).toHaveLength(2);
+  });
+
+  it('does not send an export mail when its template is missing, and fails the row as template_missing', async () => {
+    const sent: string[] = [];
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async (msg) => {
+          sent.push(msg.to);
+          return { providerId: 'never' };
+        },
+      },
+      venueId: 'venue-1',
+    });
+    await db.pool.query("DELETE FROM notification_templates WHERE `key` = 'data_export' AND locale = 'es'");
+
+    try {
+      const conn = await db.pool.getConnection();
+      let job: Awaited<ReturnType<typeof service.prepareEvent>> = null;
+      try {
+        await conn.beginTransaction();
+        job = await service.prepareEvent(
+          {
+            id: randomUUID(),
+            type: 'customer.export_ready' as const,
+            occurred_at: new Date().toISOString(),
+            producer: 'customers' as const,
+            venue_id: 'venue-1',
+            data: {
+              customer_id: 'cust-tpl',
+              email: 'tpl@example.com',
+              export_url: 'https://exports.barpraza.gal/tpl-secret',
+              expires_at: '2026-12-08T12:00:00.000Z',
+              locale: 'es' as const,
+            },
+          },
+          conn,
+        );
+        await conn.commit();
+      } finally {
+        conn.release();
+      }
+      expect(job).toBeNull();
+      expect(sent).toHaveLength(0);
+
+      await db.pool.query(
+        "UPDATE notifications SET next_retry_at = DATE_SUB(NOW(3), INTERVAL 1 SECOND) WHERE customer_id = 'cust-tpl'",
+      );
+      const worker = createRetryWorker({
+        pool: db.pool,
+        notifyService: service,
+        pollMs: 30_000,
+        contactRetentionDays: 90,
+        onError: () => undefined,
+      });
+      await worker.runTick();
+
+      const [rows] = await db.pool.query<RowDataPacket[]>(
+        "SELECT status, last_error FROM notifications WHERE customer_id = 'cust-tpl'",
+      );
+      expect(rows[0]).toEqual({ status: 'failed', last_error: 'template_missing' });
+      expect(sent).toHaveLength(0);
+    } finally {
+      await db.pool.query(
+        "INSERT INTO notification_templates (`key`, channel, locale, subject, body) VALUES ('data_export', 'email', 'es', 'Tu exportación de datos', '<p>Tu exportación de datos personales está disponible aquí: {{exportUrl}}</p>')",
+      );
+    }
   });
 
   it('marks row failed with template_missing and stops claiming it when template is deleted', async () => {

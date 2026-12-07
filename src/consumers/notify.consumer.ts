@@ -1,6 +1,7 @@
 import { consume, type Broker, type Consumer, type DbPool } from '@barpraza/service-kit';
 import type { Logger } from 'pino';
 import { createNotifyService } from '../application/notify.service.js';
+import { safeErrorMeta } from '../domain/error-meta.js';
 import type { MailSender } from '../ports/mail.js';
 
 export const NOTIFY_QUEUE = 'notify.events';
@@ -13,12 +14,6 @@ export interface NotifyConsumerOptions {
   mailSender: MailSender;
   venueId: string;
   recipientSalt?: string;
-}
-
-function safeErrorMeta(error: unknown): { errorName: string; errorCode?: string } {
-  if (!(error instanceof Error)) return { errorName: 'UnknownError' };
-  const code = (error as { code?: unknown }).code;
-  return typeof code === 'string' ? { errorName: error.name, errorCode: code } : { errorName: error.name };
 }
 
 /** Starts the RabbitMQ consumer on notify.events with inbox deduplication. */

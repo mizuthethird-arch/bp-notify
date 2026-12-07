@@ -58,19 +58,6 @@ describe('notify security & privacy', () => {
     const conn = await db.pool.getConnection();
     try {
       await conn.beginTransaction();
-      // Without marketing consent, marketing notification is skipped
-      const skipped = await service.sendMarketingNotification(conn, {
-        venueId: 'venue-1',
-        customerId: 'cust-1',
-        recipient: 'cust1@example.com',
-        channel: 'email',
-        template: 'order_confirmed',
-        locale: 'es',
-        variables: { orderNumber: '1', pickupAt: '13:30', totalEur: '10.00' },
-      });
-      expect(skipped).toBeNull();
-      expect(sent).toHaveLength(0);
-
       // Grant marketing consent via consent.changed
       await service.prepareEvent(
         {
@@ -84,17 +71,11 @@ describe('notify security & privacy', () => {
         conn,
       );
 
-      // Now marketing notification is queued and logged with hashed recipient
-      const sentId = await service.sendMarketingNotification(conn, {
-        venueId: 'venue-1',
-        customerId: 'cust-1',
-        recipient: 'cust1@example.com',
-        channel: 'email',
-        template: 'order_confirmed',
-        locale: 'gl',
-        variables: { orderNumber: '1', pickupAt: '13:30', totalEur: '10.00' },
-      });
-      expect(sentId).toBeTypeOf('string');
+      await conn.query(
+        `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, variables)
+         VALUES (?, 'venue-1', 'cust-1', ?, 'email', 'order_confirmed', 'gl', 'queued', 0, NULL)`,
+        [randomUUID(), hashRecipient('cust1@example.com', 'test-salt')],
+      );
 
       const [beforeErasure] = await conn.query<RowDataPacket[]>(
         'SELECT recipient_hash FROM notifications WHERE customer_id = ?',
@@ -172,29 +153,6 @@ describe('notify security & privacy', () => {
         },
         conn,
       );
-
-      // Missing template inserts notification row without crashing when consent is granted
-      await service.prepareEvent(
-        {
-          id: randomUUID(),
-          type: 'consent.changed',
-          occurred_at: new Date().toISOString(),
-          producer: 'customers',
-          venue_id: 'venue-1',
-          data: { customer_id: 'cust-2', kind: 'marketing', granted: 'true' },
-        },
-        conn,
-      );
-      const missingTplId = await service.sendMarketingNotification(conn, {
-        venueId: 'venue-1',
-        customerId: 'cust-2',
-        recipient: 'c2@example.com',
-        channel: 'email',
-        template: 'non_existent_template',
-        locale: 'gl',
-        variables: {},
-      });
-      expect(missingTplId).toBeTypeOf('string');
 
       // Template lookup fallback to 'es' and null when missing
       await conn.query(
