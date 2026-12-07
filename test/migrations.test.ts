@@ -27,12 +27,19 @@ async function schema(): Promise<string[]> {
 }
 
 describe('migrations', () => {
-  it('creates the outbox, inbox, idempotency_keys, notifications and notification_templates tables', async () => {
+  it('creates the outbox, inbox, idempotency_keys, notifications, notification_templates and customer_consents tables', async () => {
     await runMigrations(db.pool, 'migrations');
     const [tables] = await db.pool.query<RowDataPacket[]>('SHOW TABLES');
     const names = tables.map((row) => String(Object.values(row)[0]));
     expect(names).toEqual(
-      expect.arrayContaining(['outbox', 'inbox', 'idempotency_keys', 'notifications', 'notification_templates']),
+      expect.arrayContaining([
+        'outbox',
+        'inbox',
+        'idempotency_keys',
+        'notifications',
+        'notification_templates',
+        'customer_consents',
+      ]),
     );
   });
 
@@ -52,7 +59,7 @@ describe('migrations', () => {
 
   it('gives the same schema after up, down and up', async () => {
     const first = await schema();
-    await migrateDown(db.pool, 4, 'migrations');
+    await migrateDown(db.pool, 5, 'migrations');
     expect(await schema()).toEqual([]);
     await runMigrations(db.pool, 'migrations');
     expect(await schema()).toEqual(first);

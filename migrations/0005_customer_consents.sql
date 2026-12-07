@@ -1,0 +1,7 @@
+CREATE TABLE customer_consents (
+  customer_id VARCHAR(64) NOT NULL,
+  kind VARCHAR(64) NOT NULL,
+  granted TINYINT(1) NOT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (customer_id, kind)
+);

@@ -75,3 +75,8 @@ export async function markNotificationFailed(
     [attempts, error.slice(0, 500), id],
   );
 }
+
+/** Deletes all notification rows for a customer on GDPR erasure. */
+export async function deleteNotificationsByCustomer(tx: PoolConnection, customerId: string): Promise<void> {
+  await tx.query('DELETE FROM notifications WHERE customer_id = ?', [customerId]);
+}

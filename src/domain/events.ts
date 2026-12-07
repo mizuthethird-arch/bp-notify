@@ -30,6 +30,12 @@ export function extractPhoneLast3(channel: NotificationChannel, recipient: strin
   return digits.length >= 3 ? digits.slice(-3) : null;
 }
 
+/** Parses the consent.changed granted string into a boolean. */
+export function isConsentGranted(granted: string): boolean {
+  const normalized = granted.trim().toLowerCase();
+  return normalized === 'true' || normalized === 'granted' || normalized === '1';
+}
+
 /** Maps a domain event to a notification intent, or null if the event does not trigger one. */
 export function eventToNotificationIntent(event: EventEnvelope, salt = ''): NotificationIntent | null {
   if (event.type === 'order.created') {
