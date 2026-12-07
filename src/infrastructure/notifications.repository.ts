@@ -13,19 +13,59 @@ export interface NewNotificationRow {
   channel: NotificationChannel;
   template: string;
   locale: Locale;
+  status?: 'queued' | 'skipped';
+  lastError?: string | null;
+  variables?: Record<string, string> | null;
+}
+
+/** Queued notification row claimed by the retry worker. */
+export interface DueNotificationRow {
+  id: string;
+  venueId: string;
+  customerId: string | null;
+  channel: NotificationChannel;
+  template: string;
+  locale: Locale;
+  attempts: number;
+  variables: Record<string, string> | null;
 }
 
 interface AttemptsRow extends RowDataPacket {
   attempts: number;
 }
 
-/** Inserts a queued notification row in the caller's transaction and returns its id. */
+interface DueRow extends RowDataPacket {
+  id: string;
+  venue_id: string;
+  customer_id: string | null;
+  channel: NotificationChannel;
+  template: string;
+  locale: Locale;
+  attempts: number;
+  variables: string | Record<string, string> | null;
+}
+
+/** Inserts a notification row in the caller's transaction and returns its id. */
 export async function insertNotification(tx: PoolConnection, row: NewNotificationRow): Promise<string> {
   const id = randomUUID();
+  const status = row.status ?? 'queued';
+  const variablesJson = row.variables ? JSON.stringify(row.variables) : null;
   await tx.query(
-    `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, phone_last3, channel, template, locale, status, attempts)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0)`,
-    [id, row.venueId, row.customerId, row.recipientHash, row.phoneLast3, row.channel, row.template, row.locale],
+    `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, phone_last3, channel, template, locale, status, attempts, last_error, variables)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+    [
+      id,
+      row.venueId,
+      row.customerId,
+      row.recipientHash,
+      row.phoneLast3,
+      row.channel,
+      row.template,
+      row.locale,
+      status,
+      row.lastError ?? null,
+      variablesJson,
+    ],
   );
   return id;
 }
@@ -34,6 +74,32 @@ export async function insertNotification(tx: PoolConnection, row: NewNotificatio
 export async function getNotificationAttempts(db: PoolConnection | DbPool, id: string): Promise<number> {
   const [rows] = await db.query<AttemptsRow[]>('SELECT attempts FROM notifications WHERE id = ? LIMIT 1', [id]);
   return rows[0]?.attempts ?? 0;
+}
+
+/** Claims up to `limit` due queued notifications using FOR UPDATE SKIP LOCKED. */
+export async function claimDueNotifications(tx: PoolConnection, limit = 20): Promise<DueNotificationRow[]> {
+  const [rows] = await tx.query<DueRow[]>(
+    `SELECT id, venue_id, customer_id, channel, template, locale, attempts, variables
+     FROM notifications
+     WHERE status = 'queued' AND next_retry_at <= NOW()
+     ORDER BY next_retry_at ASC
+     LIMIT ?
+     FOR UPDATE SKIP LOCKED`,
+    [limit],
+  );
+  if (rows.length === 0) return [];
+  const ids = rows.map((r) => r.id);
+  await tx.query('UPDATE notifications SET next_retry_at = DATE_ADD(NOW(), INTERVAL 5 MINUTE) WHERE id IN (?)', [ids]);
+  return rows.map((r) => ({
+    id: r.id,
+    venueId: r.venue_id,
+    customerId: r.customer_id,
+    channel: r.channel,
+    template: r.template,
+    locale: r.locale,
+    attempts: r.attempts,
+    variables: r.variables as Record<string, string> | null,
+  }));
 }
 
 /** Marks a notification row as sent with its provider message id. */

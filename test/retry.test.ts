@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { runMigrations } from '@barpraza/service-kit';
 import { startMysql, type MysqlHandle, type TestDatabase } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNotifyService } from '../src/application/notify.service.js';
 import { createRetryWorker } from '../src/application/retry.worker.js';
 import type { MailMessage } from '../src/ports/mail.js';
@@ -73,7 +73,9 @@ describe('retry worker (T210)', () => {
 
     expect(sent).toHaveLength(1);
     expect(sent[0]?.to).toBe('due@example.com');
-    const [rows] = await db.pool.query<RowDataPacket[]>('SELECT id, status, attempts, provider_id FROM notifications ORDER BY id');
+    const [rows] = await db.pool.query<RowDataPacket[]>(
+      'SELECT id, status, attempts, provider_id FROM notifications ORDER BY id',
+    );
     expect(rows).toEqual([
       { id: 'n-due', status: 'sent', attempts: 2, provider_id: 'retry-ok-1' },
       { id: 'n-future', status: 'queued', attempts: 1, provider_id: null },
@@ -103,8 +105,20 @@ describe('retry worker (T210)', () => {
       [JSON.stringify({ orderId: 'ord-lock' })],
     );
 
-    const w1 = createRetryWorker({ pool: db.pool, notifyService: service, pollMs: 30_000, contactRetentionDays: 90, onError: () => undefined });
-    const w2 = createRetryWorker({ pool: db.pool, notifyService: service, pollMs: 30_000, contactRetentionDays: 90, onError: () => undefined });
+    const w1 = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
+    const w2 = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
 
     await Promise.all([w1.runTick(), w2.runTick()]);
     expect(sent).toEqual(['lock@example.com']);
@@ -134,18 +148,31 @@ describe('retry worker (T210)', () => {
        VALUES ('n-nocontact', 'venue-1', null, REPEAT('e', 64), 'email', 'order_ready', 'es', 'queued', 1, DATE_SUB(NOW(), INTERVAL 1 MINUTE), ?)`,
       [JSON.stringify({ orderId: 'ord-gone' })],
     );
+    await db.pool.query(
+      `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
+       VALUES ('n-novars', 'venue-1', 'c-exp', REPEAT('z', 64), 'email', 'data_export', 'es', 'queued', 1, DATE_SUB(NOW(), INTERVAL 1 MINUTE), NULL)`,
+    );
 
-    const worker = createRetryWorker({ pool: db.pool, notifyService: service, pollMs: 30_000, contactRetentionDays: 90, onError: () => undefined });
+    const worker = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
     await worker.runTick();
 
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT id, status, last_error FROM notifications ORDER BY id');
     expect(rows).toEqual([
       { id: 'n-3x', status: 'failed', last_error: 'smtp_down' },
       { id: 'n-nocontact', status: 'failed', last_error: 'contact_missing' },
+      { id: 'n-novars', status: 'failed', last_error: 'contact_missing' },
     ]);
 
-    const [outbox] = await db.pool.query<RowDataPacket[]>("SELECT type, payload FROM outbox WHERE type = 'notification.failed'");
-    expect(outbox).toHaveLength(2);
+    const [outbox] = await db.pool.query<RowDataPacket[]>(
+      "SELECT type, payload FROM outbox WHERE type = 'notification.failed'",
+    );
+    expect(outbox).toHaveLength(3);
     expect(JSON.stringify(outbox)).not.toContain('3x@example.com');
   });
 
@@ -163,7 +190,13 @@ describe('retry worker (T210)', () => {
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale, created_at) VALUES ('new-1', 'venue-1', 'new@example.com', null, 'es', DATE_SUB(NOW(), INTERVAL 10 DAY))",
     );
 
-    const worker = createRetryWorker({ pool: db.pool, notifyService: service, pollMs: 30_000, contactRetentionDays: 90, onError: () => undefined });
+    const worker = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
     await worker.runTick();
 
     const [contacts] = await db.pool.query<RowDataPacket[]>('SELECT order_id FROM order_contacts');
@@ -220,9 +253,77 @@ describe('retry worker (T210)', () => {
 
     fail = false;
     await db.pool.query('UPDATE notifications SET next_retry_at = DATE_SUB(NOW(), INTERVAL 1 MINUTE)');
-    const worker = createRetryWorker({ pool: db.pool, notifyService: service, pollMs: 30_000, contactRetentionDays: 90, onError: () => undefined });
+    const worker = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
     await worker.runTick();
 
     expect(sent).toEqual(['crash@example.com']);
+  });
+
+  it('starts interval polling, calls onError on tick failure, stops cleanly, and handles non-Error throws and missing templates', async () => {
+    const errors: unknown[] = [];
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async () => {
+          await new Promise((r) => setTimeout(r, 40));
+          throw 'string_send_error';
+        },
+      },
+      venueId: 'venue-1',
+    });
+
+    await db.pool.query(
+      "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-str', 'venue-1', 'str@example.com', null, 'es')",
+    );
+    await db.pool.query(
+      `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
+       VALUES ('n-str', 'venue-1', null, REPEAT('f', 64), 'email', 'order_ready', 'es', 'queued', 0, DATE_SUB(NOW(), INTERVAL 1 MINUTE), ?)`,
+      [JSON.stringify({ orderId: 'ord-str' })],
+    );
+    await db.pool.query(
+      `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
+       VALUES ('n-notpl', 'venue-1', null, REPEAT('g', 64), 'email', 'missing_tpl', 'es', 'queued', 0, DATE_SUB(NOW(), INTERVAL 1 MINUTE), ?)`,
+      [JSON.stringify({ orderId: 'ord-str' })],
+    );
+
+    const w = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 10,
+      contactRetentionDays: 90,
+      venueId: 'venue-1',
+      onError: (err) => errors.push(err),
+    });
+    w.start();
+    w.start();
+    await vi.waitFor(async () => {
+      const [rows] = await db.pool.query<RowDataPacket[]>("SELECT last_error FROM notifications WHERE id = 'n-str'");
+      expect(rows[0]?.['last_error']).toBe('string_send_error');
+    });
+    await w.stop();
+    await w.stop();
+
+    const brokenPool = {
+      query: async () => {
+        throw new Error('tick_fail');
+      },
+    } as unknown as typeof db.pool;
+    const wFail = createRetryWorker({
+      pool: brokenPool,
+      notifyService: service,
+      pollMs: 20,
+      contactRetentionDays: 90,
+      onError: (err) => errors.push(err),
+    });
+    wFail.start();
+    await new Promise((r) => setTimeout(r, 60));
+    await wFail.stop();
+    expect(errors.length).toBeGreaterThanOrEqual(1);
   });
 });

@@ -99,6 +99,9 @@ describe('delivery, SMTP mail sender, and retries', () => {
       const conn = await db.pool.getConnection();
       try {
         await conn.beginTransaction();
+        await conn.query(
+          "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-99', 'venue-1', 'ord99@example.com', null, 'es')",
+        );
         await service.handleEvent(
           {
             id: randomUUID(),
@@ -152,6 +155,28 @@ describe('delivery, SMTP mail sender, and retries', () => {
     const conn = await db.pool.getConnection();
     try {
       await conn.beginTransaction();
+      await conn.query(
+        "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.created',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: {
+            order_id: 'ord-no-email',
+            number: 56,
+            channel: 'pwa',
+            total_cents: 800,
+            pickup_at: '2026-12-07T14:00:00.000Z',
+            customer_email: null,
+            customer_id: null,
+          },
+        },
+        conn,
+      );
       await service.handleEvent(
         {
           id: randomUUID(),
@@ -299,6 +324,9 @@ describe('delivery, SMTP mail sender, and retries', () => {
     const conn = await db.pool.getConnection();
     try {
       await conn.beginTransaction();
+      await conn.query(
+        "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
+      );
       await service.handleEvent(
         {
           id: randomUUID(),
@@ -341,6 +369,9 @@ describe('delivery, SMTP mail sender, and retries', () => {
     const conn = await db.pool.getConnection();
     try {
       await conn.beginTransaction();
+      await conn.query(
+        "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
+      );
       await service.handleEvent(
         {
           id: randomUUID(),
@@ -357,6 +388,25 @@ describe('delivery, SMTP mail sender, and retries', () => {
             customer_email: 'real-user@example.com',
             customer_id: 'cust-gl-1',
             locale: 'gl',
+          },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.created',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: {
+            order_id: 'ord-no-email',
+            number: 56,
+            channel: 'pwa',
+            total_cents: 800,
+            pickup_at: '2026-12-07T14:00:00.000Z',
+            customer_email: null,
+            customer_id: null,
           },
         },
         conn,
@@ -386,6 +436,25 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await service.handleEvent(
         {
           id: randomUUID(),
+          type: 'order.created',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: {
+            order_id: 'ord-no-email',
+            number: 56,
+            channel: 'pwa',
+            total_cents: 800,
+            pickup_at: '2026-12-07T14:00:00.000Z',
+            customer_email: null,
+            customer_id: null,
+          },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
           type: 'order.status_changed',
           occurred_at: new Date().toISOString(),
           producer: 'ordering',
@@ -406,7 +475,9 @@ describe('delivery, SMTP mail sender, and retries', () => {
     expect(sent[2]?.html).toContain('&lt;script&gt;x&lt;/script&gt;');
     expect(sent[2]?.subject).not.toMatch(/[\r\n]/);
 
-    const [rows] = await db.pool.query<RowDataPacket[]>('SELECT status, last_error, recipient_hash FROM notifications ORDER BY created_at ASC');
+    const [rows] = await db.pool.query<RowDataPacket[]>(
+      'SELECT status, last_error, recipient_hash FROM notifications ORDER BY created_at ASC',
+    );
     expect(rows.some((r) => r['status'] === 'skipped' && r['last_error'] === 'no_contact')).toBe(true);
     expect(JSON.stringify(rows)).not.toContain('real-user@example.com');
   });

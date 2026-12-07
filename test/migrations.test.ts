@@ -42,7 +42,9 @@ describe('migrations', () => {
         'order_contacts',
       ]),
     );
-    const [tpls] = await db.pool.query<RowDataPacket[]>("SELECT * FROM notification_templates WHERE `key` = 'staff_invited'");
+    const [tpls] = await db.pool.query<RowDataPacket[]>(
+      "SELECT * FROM notification_templates WHERE `key` = 'staff_invited'",
+    );
     expect(tpls).toHaveLength(0);
   });
 

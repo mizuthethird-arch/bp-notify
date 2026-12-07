@@ -11,6 +11,8 @@ export function loadNotifyConfig(source: EnvSource = process.env) {
       MAIL_SMTP_PORT: z.coerce.number().int().positive().default(1025),
       MAIL_FROM: z.string().min(1).default('no-reply@barpraza.gal'),
       RECIPIENT_HASH_SALT: z.string().default('bp-notify'),
+      RETRY_POLL_MS: z.coerce.number().int().positive().default(30_000),
+      CONTACT_RETENTION_DAYS: z.coerce.number().int().positive().default(90),
     },
     source,
   );

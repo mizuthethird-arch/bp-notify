@@ -172,6 +172,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  '@barpraza/contracts': 0.17.0
   cross-spawn@>=7.0.0 <7.1.1: '>=7.1.1'
   glob@>=9.0.0 <=14.0.1: '>=14.0.2'
   minimatch@>=7.0.0 <11.0.1: '>=11.0.1'
@@ -266,9 +267,6 @@ packages:
 
   '@barpraza/contracts@0.17.0':
     resolution: {integrity: sha512-Ea+OcoKs/wpeWCSiP/Om5EC6HQTEA5Cm/21jHQk6dZKt90FBrjYxDlE6riB2aFORTnQ/b5XI3Jz7rtfFdpHUEw==}
-
-  '@barpraza/contracts@0.8.0':
-    resolution: {integrity: sha512-UbqOOAW6DTah0Pj4MnL9jFYRzNtIxC9ghcqbWyV9qfS+hDjokzgK+4zAqySF6ofBQjBJzGxLOE3ZVoilLzlAwg==}
 
   '@barpraza/service-kit@0.11.1':
     resolution: {integrity: sha512-V5HRxilGcKzY5akOaIiQgj6aQHPPP2/wsti2kjqn34sQM6RALdHPwpAnMg04yHU4h+5IVJKwyf/XWhD8m/+kzA==}
@@ -2488,13 +2486,9 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@barpraza/contracts@0.8.0':
-    dependencies:
-      zod: 4.6.7
-
   '@barpraza/service-kit@0.11.1(@types/node@26.6.6)':
     dependencies:
-      '@barpraza/contracts': 0.8.0
+      '@barpraza/contracts': 0.17.0
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/exporter-logs-otlp-http': 0.301.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/exporter-metrics-otlp-http': 0.301.2(@opentelemetry/api@1.10.0)

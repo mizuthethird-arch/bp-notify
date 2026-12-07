@@ -4,7 +4,7 @@ import { createNotifyService } from '../application/notify.service.js';
 import type { MailSender } from '../ports/mail.js';
 
 export const NOTIFY_QUEUE = 'notify.events';
-export const NOTIFY_BINDINGS = ['order.*', 'staff.invited', 'consent.changed', 'customer.erasure_requested'];
+export const NOTIFY_BINDINGS = ['order.*', 'consent.changed', 'customer.erasure_requested', 'customer.export_ready'];
 
 export interface NotifyConsumerOptions {
   broker: Broker;
@@ -15,7 +15,7 @@ export interface NotifyConsumerOptions {
   recipientSalt?: string;
 }
 
-/** Starts the RabbitMQ consumer on notify.q with inbox deduplication. */
+/** Starts the RabbitMQ consumer on notify.events with inbox deduplication. */
 export async function startNotifyConsumer(options: NotifyConsumerOptions): Promise<Consumer> {
   const service = createNotifyService({
     pool: options.pool,
@@ -30,7 +30,14 @@ export async function startNotifyConsumer(options: NotifyConsumerOptions): Promi
     queue: NOTIFY_QUEUE,
     bindings: NOTIFY_BINDINGS,
     handler: async (event, tx) => {
-      await service.handleEvent(event, tx);
+      const job = await service.prepareEvent(event, tx);
+      if (job) {
+        setImmediate(() => {
+          void service.deliverAfterCommit(job).catch((error) => {
+            options.logger.error({ err: error }, 'notify post-commit delivery error');
+          });
+        });
+      }
     },
     onError: (error) => {
       options.logger.error({ err: error }, 'notify consumer error');

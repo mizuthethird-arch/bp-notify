@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { eventToNotificationIntent, hashRecipient } from '../src/domain/events.js';
+import { eventToNotificationIntent, extractOrderContact, hashRecipient } from '../src/domain/events.js';
 
 function envelope<T>(type: string, producer: string, data: T) {
   return {
@@ -107,5 +107,25 @@ describe('eventToNotificationIntent', () => {
         exportUrl: 'https://exports.barpraza.gal/secret-token',
       },
     });
+  });
+
+  it('returns null for extractOrderContact on other events and for order_ready/cancelled without stored contact', () => {
+    const ready = envelope('order.status_changed', 'ordering', {
+      order_id: 'ord-x',
+      from: 'preparing',
+      to: 'ready',
+      actor_kind: 'staff',
+    });
+    const cancelled = envelope('order.cancelled', 'ordering', {
+      order_id: 'ord-x',
+      reason: null,
+      cancelled_by: null,
+    });
+    expect(extractOrderContact(ready)).toBeNull();
+    expect(eventToNotificationIntent(ready, '', null)).toBeNull();
+    expect(eventToNotificationIntent(cancelled, '', null)).toBeNull();
+    expect(
+      eventToNotificationIntent(cancelled, '', { email: 'a@b.test', customerId: null, locale: 'es' })?.variables,
+    ).toEqual({ orderId: 'ord-x', reason: '' });
   });
 });
