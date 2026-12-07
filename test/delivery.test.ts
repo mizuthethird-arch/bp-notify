@@ -25,6 +25,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await db.pool.query('DELETE FROM notifications');
+  await db.pool.query('DELETE FROM order_contacts');
   await db.pool.query('DELETE FROM outbox');
   await db.pool.query('DELETE FROM inbox');
 });
@@ -311,6 +312,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
             channel: 'pwa',
             total_cents: 500,
             pickup_at: new Date().toISOString(),
+            customer_email: 'raw@example.com',
           },
         },
         conn,
@@ -321,5 +323,153 @@ describe('delivery, SMTP mail sender, and retries', () => {
     }
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT last_error FROM notifications');
     expect(rows[0]?.['last_error']).toBe('raw_failure');
+  });
+
+  it('uses stored order_contacts and locale for ready and cancelled, escapes hostile reason, and skips unknown orders', async () => {
+    const sent: Array<{ to: string; subject: string; html: string }> = [];
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async (msg) => {
+          sent.push({ to: msg.to, subject: msg.subject, html: msg.html });
+          return { providerId: 'm-1' };
+        },
+      },
+      venueId: 'venue-1',
+    });
+
+    const conn = await db.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.created',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: {
+            order_id: 'ord-gl-1',
+            number: 55,
+            channel: 'pwa',
+            total_cents: 1200,
+            pickup_at: '2026-12-07T14:00:00.000Z',
+            customer_email: 'real-user@example.com',
+            customer_id: 'cust-gl-1',
+            locale: 'gl',
+          },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.status_changed',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: { order_id: 'ord-gl-1', from: 'preparing', to: 'ready', actor_kind: 'staff' },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.cancelled',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: { order_id: 'ord-gl-1', reason: '<script>x</script>\r\nBcc: evil@test', cancelled_by: 'staff-1' },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.status_changed',
+          occurred_at: new Date().toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: { order_id: 'ord-unknown', from: 'preparing', to: 'ready', actor_kind: 'staff' },
+        },
+        conn,
+      );
+      await conn.commit();
+    } finally {
+      conn.release();
+    }
+
+    expect(sent).toHaveLength(3);
+    expect(sent.every((m) => m.to === 'real-user@example.com')).toBe(true);
+    expect(sent[0]?.subject).toBe('Pedido #55 confirmado');
+    expect(sent[1]?.subject).toBe('O teu pedido está listo para recoller');
+    expect(sent[2]?.html).toContain('&lt;script&gt;x&lt;/script&gt;');
+    expect(sent[2]?.subject).not.toMatch(/[\r\n]/);
+
+    const [rows] = await db.pool.query<RowDataPacket[]>('SELECT status, last_error, recipient_hash FROM notifications ORDER BY created_at ASC');
+    expect(rows.some((r) => r['status'] === 'skipped' && r['last_error'] === 'no_contact')).toBe(true);
+    expect(JSON.stringify(rows)).not.toContain('real-user@example.com');
+  });
+
+  it('sends customer.export_ready without storing export_url and deletes order_contacts on erasure', async () => {
+    const sent: Array<{ to: string; subject: string; html: string }> = [];
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async (msg) => {
+          sent.push({ to: msg.to, subject: msg.subject, html: msg.html });
+          return { providerId: 'm-exp' };
+        },
+      },
+      venueId: 'venue-1',
+    });
+
+    const conn = await db.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await db.pool.query(
+        "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-e1', 'venue-1', 'del@example.com', 'cust-del', 'es')",
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'customer.export_ready',
+          occurred_at: new Date().toISOString(),
+          producer: 'customers',
+          venue_id: 'venue-1',
+          data: {
+            customer_id: 'cust-del',
+            email: 'del@example.com',
+            export_url: 'https://exports.barpraza.gal/secret-xyz',
+            expires_at: '2026-12-08T12:00:00.000Z',
+            locale: 'gl',
+          },
+        },
+        conn,
+      );
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'customer.erasure_requested',
+          occurred_at: new Date().toISOString(),
+          producer: 'customers',
+          venue_id: 'venue-1',
+          data: { customer_id: 'cust-del', request_id: 'req-del', due_at: new Date().toISOString() },
+        },
+        conn,
+      );
+      await conn.commit();
+    } finally {
+      conn.release();
+    }
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.subject).toBe('A túa exportación de datos');
+    expect(sent[0]?.html).toContain('https://exports.barpraza.gal/secret-xyz');
+
+    const [nRows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM notifications');
+    expect(JSON.stringify(nRows)).not.toContain('secret-xyz');
+    const [cRows] = await db.pool.query<RowDataPacket[]>("SELECT * FROM order_contacts WHERE customer_id = 'cust-del'");
+    expect(cRows).toHaveLength(0);
   });
 });

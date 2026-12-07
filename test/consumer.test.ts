@@ -36,7 +36,7 @@ async function publishEvent(event: { id: string; type: string }) {
 }
 
 async function notificationRows(): Promise<RowDataPacket[]> {
-  const [rows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM notifications ORDER BY id ASC');
+  const [rows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM notifications ORDER BY created_at ASC');
   return rows;
 }
 
@@ -68,18 +68,22 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await db.pool.query('DELETE FROM notifications');
+  await db.pool.query('DELETE FROM order_contacts');
   await db.pool.query('DELETE FROM inbox');
   await db.pool.query('DELETE FROM outbox');
 });
 
-describe('notify.q consumer', () => {
-  it('creates one notifications row for order.created', async () => {
+describe('notify.events consumer', () => {
+  it('creates one notifications row for order.created with contact', async () => {
     const event = envelope('order.created', 'ordering', {
       order_id: 'ord-1',
       number: 101,
       channel: 'pwa',
       total_cents: 1250,
       pickup_at: '2026-12-07T14:00:00.000Z',
+      customer_email: 'ana@barpraza.gal',
+      customer_id: 'cust-1',
+      locale: 'gl',
     });
 
     await publishEvent(event);
@@ -88,11 +92,15 @@ describe('notify.q consumer', () => {
       const rows = await notificationRows();
       expect(rows).toHaveLength(1);
       expect(rows[0]?.['template']).toBe('order_confirmed');
+      expect(rows[0]?.['locale']).toBe('gl');
       expect(rows[0]?.['channel']).toBe('email');
     });
   });
 
-  it('creates one notifications row for order.status_changed to ready', async () => {
+  it('creates one notifications row for order.status_changed to ready using stored contact', async () => {
+    await db.pool.query(
+      "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-2', 'venue-1', 'ready@barpraza.gal', null, 'gl')",
+    );
     const event = envelope('order.status_changed', 'ordering', {
       order_id: 'ord-2',
       from: 'preparing',
@@ -106,10 +114,14 @@ describe('notify.q consumer', () => {
       const rows = await notificationRows();
       expect(rows).toHaveLength(1);
       expect(rows[0]?.['template']).toBe('order_ready');
+      expect(rows[0]?.['locale']).toBe('gl');
     });
   });
 
-  it('creates one notifications row for order.cancelled', async () => {
+  it('creates one notifications row for order.cancelled using stored contact', async () => {
+    await db.pool.query(
+      "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-3', 'venue-1', 'cancel@barpraza.gal', null, 'es')",
+    );
     const event = envelope('order.cancelled', 'ordering', {
       order_id: 'ord-3',
       reason: 'out_of_stock',
@@ -125,29 +137,13 @@ describe('notify.q consumer', () => {
     });
   });
 
-  it('creates one notifications row for staff.invited', async () => {
-    const event = envelope('staff.invited', 'identity', {
-      staff_id: 'staff-9',
-      venue_id: 'venue-1',
-      email: 'ana@barpraza.gal',
-      expires_at: '2026-12-08T12:00:00.000Z',
-    });
-
-    await publishEvent(event);
-
-    await vi.waitFor(async () => {
-      const rows = await notificationRows();
-      expect(rows).toHaveLength(1);
-      expect(rows[0]?.['template']).toBe('staff_invited');
-    });
-  });
-
-  it('skips a redelivered message via the inbox table', async () => {
-    const event = envelope('staff.invited', 'identity', {
-      staff_id: 'staff-10',
-      venue_id: 'venue-1',
+  it('creates one notifications row for customer.export_ready and skips redeliveries via inbox', async () => {
+    const event = envelope('customer.export_ready', 'customers', {
+      customer_id: 'cust-10',
       email: 'carlos@barpraza.gal',
+      export_url: 'https://exports.barpraza.gal/tok-1',
       expires_at: '2026-12-08T12:00:00.000Z',
+      locale: 'gl',
     });
 
     await publishEvent(event);
@@ -160,6 +156,7 @@ describe('notify.q consumer', () => {
 
     const rows = await notificationRows();
     expect(rows).toHaveLength(1);
+    expect(rows[0]?.['template']).toBe('data_export');
   });
 
   it('invokes onError when a malformed message arrives', async () => {
