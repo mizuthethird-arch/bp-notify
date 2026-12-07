@@ -273,7 +273,7 @@ packages:
     hasBin: true
 
   '@barpraza/testing@0.5.14':
-    resolution: {integrity: sha512-eD7kX5G+gfMP43CRyr6mQzBDh6O8rEacf/f1IEtXCXdPDHWzcVTD1ivWJfU9y8THCpffFWg6PLbb53EUjJsnkg==}
+    resolution: {integrity: sha512-EqWNCt8YAaIC0iDMEyxdfHyy9qm7wgI/3Uyx3S0Zim09f7baecL2qZTMu7wUtWt1POHPgeqiiBlYbc8wvxKiSw==}
 
   '@bcoe/v8-coverage@1.0.2':
     resolution: {integrity: sha512-6zABk/ECA/QYSCQ1NGiVwwbQerUCZ+TQbp64Q3AgmfNvurHH0j8TtXa1qbShXA6qqkpAj4V5W8pP6mLe1mcMqA==}
