@@ -24,6 +24,17 @@ function envelope<T extends Record<string, unknown>>(type: string, producer: str
   };
 }
 
+async function publishEvent(event: { id: string; type: string }) {
+  const ch = await broker.confirmChannel();
+  ch.publish('bp.events', event.type, Buffer.from(JSON.stringify(event)), {
+    persistent: true,
+    messageId: event.id,
+    contentType: 'application/json',
+  });
+  await ch.waitForConfirms();
+  await ch.close();
+}
+
 async function notificationRows(): Promise<RowDataPacket[]> {
   const [rows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM notifications ORDER BY id ASC');
   return rows;
@@ -71,7 +82,7 @@ describe('notify.q consumer', () => {
       pickup_at: '2026-12-07T14:00:00.000Z',
     });
 
-    await rabbit.publish('order.created', event);
+    await publishEvent(event);
 
     await vi.waitFor(async () => {
       const rows = await notificationRows();
@@ -89,7 +100,7 @@ describe('notify.q consumer', () => {
       actor_kind: 'staff',
     });
 
-    await rabbit.publish('order.status_changed', event);
+    await publishEvent(event);
 
     await vi.waitFor(async () => {
       const rows = await notificationRows();
@@ -105,7 +116,7 @@ describe('notify.q consumer', () => {
       cancelled_by: 'staff-1',
     });
 
-    await rabbit.publish('order.cancelled', event);
+    await publishEvent(event);
 
     await vi.waitFor(async () => {
       const rows = await notificationRows();
@@ -122,7 +133,7 @@ describe('notify.q consumer', () => {
       expires_at: '2026-12-08T12:00:00.000Z',
     });
 
-    await rabbit.publish('staff.invited', event);
+    await publishEvent(event);
 
     await vi.waitFor(async () => {
       const rows = await notificationRows();
@@ -139,8 +150,8 @@ describe('notify.q consumer', () => {
       expires_at: '2026-12-08T12:00:00.000Z',
     });
 
-    await rabbit.publish('staff.invited', event);
-    await rabbit.publish('staff.invited', event);
+    await publishEvent(event);
+    await publishEvent(event);
 
     await vi.waitFor(async () => {
       const [inboxRows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM inbox WHERE message_id = ?', [event.id]);
