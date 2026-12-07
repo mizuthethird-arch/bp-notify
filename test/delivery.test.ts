@@ -261,7 +261,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       socket.on('data', (chunk) => {
         const cmd = chunk.toString('utf8').trim().toUpperCase();
         if (cmd.startsWith('EHLO') || cmd.startsWith('MAIL FROM')) socket.write('250 Ok\r\n');
-        else if (cmd.startsWith('RCPT TO')) socket.write('550 No such user\r\n');
+        else if (cmd.startsWith('RCPT TO')) socket.write('550 5.1.1 <echo@example.com> No such user\r\n');
       });
     });
     await new Promise<void>((resolve) => rejectRcptServer.listen(0, '127.0.0.1', resolve));
@@ -270,8 +270,8 @@ describe('delivery, SMTP mail sender, and retries', () => {
 
     try {
       const sender2 = createSmtpMailSender({ host: '127.0.0.1', port: port2, from: 'a@b.test' });
-      await expect(sender2.send({ to: 'c@d.test', subject: 's', html: 'h', text: 't' })).rejects.toThrow(
-        'SMTP RCPT failed',
+      await expect(sender2.send({ to: 'echo@example.com', subject: 's', html: 'h', text: 't' })).rejects.toThrow(
+        'smtp_rcpt_550',
       );
     } finally {
       await new Promise<void>((resolve) => rejectRcptServer.close(() => resolve()));

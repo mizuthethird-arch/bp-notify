@@ -11,7 +11,14 @@ let db: TestDatabase;
 let broker: Broker;
 let stopConsumer: (() => Promise<void>) | undefined;
 
-const logger = createLogger('silent');
+const baseLogger = createLogger('silent');
+const errorLogs: unknown[][] = [];
+const logger = {
+  ...baseLogger,
+  error: vi.fn((...args: unknown[]) => {
+    errorLogs.push(args);
+  }),
+} as unknown as ReturnType<typeof createLogger>;
 
 function envelope<T extends Record<string, unknown>>(type: string, producer: string, data: T) {
   return {
@@ -67,6 +74,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  errorLogs.length = 0;
   await db.pool.query('DELETE FROM notifications');
   await db.pool.query('DELETE FROM order_contacts');
   await db.pool.query('DELETE FROM inbox');
@@ -159,15 +167,76 @@ describe('notify.events consumer', () => {
     expect(rows[0]?.['template']).toBe('data_export');
   });
 
-  it('invokes onError when a malformed message arrives', async () => {
+  it('invokes onError when a malformed message arrives and leaves no notification or inbox row', async () => {
+    const msgId = randomUUID();
     const ch = await broker.confirmChannel();
     ch.publish('bp.events', 'order.created', Buffer.from('not-json'), {
       persistent: true,
-      messageId: randomUUID(),
+      messageId: msgId,
       contentType: 'application/json',
     });
     await ch.waitForConfirms();
     await ch.close();
-    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    await vi.waitFor(() => {
+      expect(errorLogs.length).toBeGreaterThanOrEqual(1);
+    });
+    const [nRows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM notifications');
+    const [iRows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM inbox WHERE message_id = ?', [msgId]);
+    expect(nRows).toHaveLength(0);
+    expect(iRows).toHaveLength(0);
+  });
+
+  it('logs only errorName and errorCode when DB error carries sql with customer email', async () => {
+    const email = 'leak@example.com';
+    const sqlErr = Object.assign(new Error('Data too long'), {
+      name: 'MysqlError',
+      code: 'ER_DATA_TOO_LONG',
+      sql: `INSERT INTO order_contacts VALUES ('${email}')`,
+    });
+    const origGetConn = db.pool.getConnection.bind(db.pool);
+    const spyPool = {
+      ...db.pool,
+      getConnection: async () => {
+        const conn = await origGetConn();
+        const origQuery = conn.query.bind(conn);
+        conn.query = (async (sql: string, params?: unknown[]) => {
+          if (typeof sql === 'string' && sql.includes('order_contacts')) throw sqlErr;
+          return origQuery(sql, params);
+        }) as typeof conn.query;
+        return conn;
+      },
+    } as typeof db.pool;
+
+    const c2 = await startNotifyConsumer({
+      broker,
+      pool: spyPool,
+      logger,
+      mailSender: { send: async () => ({ providerId: 'x' }) },
+      venueId: 'venue-1',
+    });
+    try {
+      await publishEvent(
+        envelope('order.created', 'ordering', {
+          order_id: 'ord-leak',
+          number: 1,
+          channel: 'pwa',
+          total_cents: 100,
+          pickup_at: '2026-12-07T14:00:00.000Z',
+          customer_email: email,
+          customer_id: null,
+          locale: 'es',
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(errorLogs.length).toBeGreaterThanOrEqual(1);
+      });
+      const serialized = JSON.stringify(errorLogs);
+      expect(serialized).not.toContain(email);
+      expect(serialized).toContain('MysqlError');
+      expect(serialized).toContain('ER_DATA_TOO_LONG');
+    } finally {
+      await c2.stop();
+    }
   });
 });
