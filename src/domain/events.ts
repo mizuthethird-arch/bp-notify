@@ -33,7 +33,7 @@ export function extractPhoneLast3(channel: NotificationChannel, recipient: strin
 /** Maps a domain event to a notification intent, or null if the event does not trigger one. */
 export function eventToNotificationIntent(event: EventEnvelope, salt = ''): NotificationIntent | null {
   if (event.type === 'order.created') {
-    const recipient = `order:${event.data.order_id}`;
+    const recipient = `order-${event.data.order_id}@orders.barpraza.gal`;
     return {
       venueId: event.venue_id,
       customerId: null,
@@ -53,7 +53,7 @@ export function eventToNotificationIntent(event: EventEnvelope, salt = ''): Noti
   }
 
   if (event.type === 'order.status_changed' && event.data.to === 'ready') {
-    const recipient = `order:${event.data.order_id}`;
+    const recipient = `order-${event.data.order_id}@orders.barpraza.gal`;
     return {
       venueId: event.venue_id,
       customerId: null,
@@ -71,7 +71,7 @@ export function eventToNotificationIntent(event: EventEnvelope, salt = ''): Noti
   }
 
   if (event.type === 'order.cancelled') {
-    const recipient = `order:${event.data.order_id}`;
+    const recipient = `order-${event.data.order_id}@orders.barpraza.gal`;
     return {
       venueId: event.venue_id,
       customerId: null,

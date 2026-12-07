@@ -1,0 +1,191 @@
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
+import { runMigrations } from '@barpraza/service-kit';
+import { startMysql, type MysqlHandle, type TestDatabase } from '@barpraza/testing';
+import type { RowDataPacket } from 'mysql2';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createSmtpMailSender } from '../src/adapters/providers/smtp-mail.js';
+import { createNotifyService } from '../src/application/notify.service.js';
+import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../src/domain/retry.js';
+
+let mysql: MysqlHandle;
+let db: TestDatabase;
+
+beforeAll(async () => {
+  mysql = await startMysql();
+  db = await mysql.createDatabase();
+  await runMigrations(db.pool, 'migrations');
+});
+
+afterAll(async () => {
+  await db?.drop();
+  await mysql?.stop();
+});
+
+beforeEach(async () => {
+  await db.pool.query('DELETE FROM notifications');
+  await db.pool.query('DELETE FROM outbox');
+  await db.pool.query('DELETE FROM inbox');
+});
+
+function startFakeSmtp(): Promise<{ port: number; received: string[]; close: () => Promise<void> }> {
+  const received: string[] = [];
+  const server = createServer((socket) => {
+    let dataMode = false;
+    let body = '';
+    socket.write('220 mailpit.test ESMTP\r\n');
+    socket.on('data', (chunk) => {
+      const text = chunk.toString('utf8');
+      if (dataMode) {
+        body += text;
+        if (body.includes('\r\n.\r\n')) {
+          dataMode = false;
+          received.push(body);
+          socket.write('250 2.0.0 Ok: queued as smtp-msg-42\r\n');
+        }
+        return;
+      }
+      const cmd = text.trim().toUpperCase();
+      if (cmd.startsWith('EHLO') || cmd.startsWith('MAIL FROM') || cmd.startsWith('RCPT TO')) {
+        socket.write('250 Ok\r\n');
+      } else if (cmd === 'DATA') {
+        dataMode = true;
+        socket.write('354 End data with <CR><LF>.<CR><LF>\r\n');
+      } else if (cmd === 'QUIT') {
+        socket.write('221 Bye\r\n');
+        socket.end();
+      }
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      resolve({
+        port,
+        received,
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+describe('delivery, SMTP mail sender, and retries', () => {
+  it('computes 1, 5, 30 minute retry backoff and exhausts after 3 retries', () => {
+    const base = new Date('2026-12-07T12:00:00.000Z');
+    expect(DEFAULT_RETRY_DELAYS_MS).toEqual([60_000, 300_000, 1_800_000]);
+
+    const r1 = nextRetryDecision(1, base);
+    const r2 = nextRetryDecision(2, base);
+    const r3 = nextRetryDecision(3, base);
+    const r4 = nextRetryDecision(4, base);
+
+    expect(r1).toEqual({ exhausted: false, delayMs: 60_000, nextRetryAt: new Date('2026-12-07T12:01:00.000Z') });
+    expect(r2).toEqual({ exhausted: false, delayMs: 300_000, nextRetryAt: new Date('2026-12-07T12:05:00.000Z') });
+    expect(r3).toEqual({ exhausted: false, delayMs: 1_800_000, nextRetryAt: new Date('2026-12-07T12:30:00.000Z') });
+    expect(r4).toEqual({ exhausted: true });
+  });
+
+  it('sends rendered email over SMTP and logs provider_id', async () => {
+    const smtp = await startFakeSmtp();
+    try {
+      const mailSender = createSmtpMailSender({ host: '127.0.0.1', port: smtp.port, from: 'no-reply@barpraza.gal' });
+      const service = createNotifyService({ pool: db.pool, mailSender, venueId: 'venue-1' });
+      const conn = await db.pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        await service.handleEvent(
+          {
+            id: randomUUID(),
+            type: 'order.status_changed',
+            occurred_at: new Date().toISOString(),
+            producer: 'ordering',
+            venue_id: 'venue-1',
+            data: { order_id: 'ord-99', from: 'preparing', to: 'ready', actor_kind: 'staff' },
+          },
+          conn,
+        );
+        await conn.commit();
+      } finally {
+        conn.release();
+      }
+
+      expect(smtp.received).toHaveLength(1);
+      expect(smtp.received[0]).toContain('ord-99');
+
+      const [rows] = await db.pool.query<RowDataPacket[]>('SELECT status, attempts, provider_id FROM notifications');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.['status']).toBe('sent');
+      expect(rows[0]?.['attempts']).toBe(1);
+      expect(rows[0]?.['provider_id']).toBe('smtp-msg-42');
+    } finally {
+      await smtp.close();
+    }
+  });
+
+  it('retries 3 times with backoff before marking failed and emitting notification.failed to outbox', async () => {
+    const fixedNow = new Date('2026-12-07T12:00:00.000Z');
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async () => {
+          throw new Error('smtp_unavailable');
+        },
+      },
+      venueId: 'venue-1',
+      now: () => fixedNow,
+    });
+
+    const conn = await db.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'order.status_changed',
+          occurred_at: fixedNow.toISOString(),
+          producer: 'ordering',
+          venue_id: 'venue-1',
+          data: { order_id: 'ord-fail', from: 'preparing', to: 'ready', actor_kind: 'staff' },
+        },
+        conn,
+      );
+      await conn.commit();
+    } finally {
+      conn.release();
+    }
+
+    const [initial] = await db.pool.query<RowDataPacket[]>('SELECT id, status, attempts, next_retry_at FROM notifications');
+    const id = String(initial[0]?.['id']);
+    expect(initial[0]?.['status']).toBe('queued');
+    expect(initial[0]?.['attempts']).toBe(1);
+    expect(new Date(String(initial[0]?.['next_retry_at'])).toISOString()).toBe('2026-12-07T12:01:00.000Z');
+
+    const input = {
+      id,
+      venueId: 'venue-1',
+      channel: 'email' as const,
+      recipient: 'order-ord-fail@orders.barpraza.gal',
+      message: { to: 'order-ord-fail@orders.barpraza.gal', subject: 's', html: 'h', text: 't' },
+    };
+
+    expect(await service.retryDelivery(input)).toBe('retry');
+    expect(await service.retryDelivery(input)).toBe('retry');
+    expect(await service.retryDelivery(input)).toBe('failed');
+
+    const [finalRows] = await db.pool.query<RowDataPacket[]>('SELECT status, attempts, last_error FROM notifications WHERE id = ?', [id]);
+    expect(finalRows[0]?.['status']).toBe('failed');
+    expect(finalRows[0]?.['attempts']).toBe(4);
+    expect(finalRows[0]?.['last_error']).toBe('smtp_unavailable');
+
+    const [outboxRows] = await db.pool.query<RowDataPacket[]>("SELECT type, payload FROM outbox WHERE type = 'notification.failed'");
+    expect(outboxRows).toHaveLength(1);
+    const payload = typeof outboxRows[0]?.['payload'] === 'string' ? JSON.parse(outboxRows[0]['payload']) : outboxRows[0]?.['payload'];
+    expect(payload.data).toEqual({
+      notification_id: id,
+      channel: 'email',
+      error: 'smtp_unavailable',
+    });
+  });
+});

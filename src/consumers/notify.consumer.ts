@@ -18,7 +18,9 @@ export interface NotifyConsumerOptions {
 /** Starts the RabbitMQ consumer on notify.q with inbox deduplication. */
 export async function startNotifyConsumer(options: NotifyConsumerOptions): Promise<Consumer> {
   const service = createNotifyService({
+    pool: options.pool,
     mailSender: options.mailSender,
+    venueId: options.venueId,
     recipientSalt: options.recipientSalt,
   });
 
