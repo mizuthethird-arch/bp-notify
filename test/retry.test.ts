@@ -310,10 +310,12 @@ describe('retry worker (T210)', () => {
       const [rows] = await db.pool.query<RowDataPacket[]>("SELECT last_error FROM notifications WHERE id = 'n-str'");
       expect(rows[0]?.['last_error']).toBe('string_send_error');
     });
-    const [notpl] = await db.pool.query<RowDataPacket[]>(
-      "SELECT status, last_error FROM notifications WHERE id = 'n-notpl'",
-    );
-    expect(notpl[0]).toEqual({ status: 'failed', last_error: 'template_missing' });
+    await vi.waitFor(async () => {
+      const [notpl] = await db.pool.query<RowDataPacket[]>(
+        "SELECT status, last_error FROM notifications WHERE id = 'n-notpl'",
+      );
+      expect(notpl[0]).toEqual({ status: 'failed', last_error: 'template_missing' });
+    });
     const [notplExp] = await db.pool.query<RowDataPacket[]>(
       "SELECT status, last_error FROM notifications WHERE id = 'n-notpl-exp'",
     );
