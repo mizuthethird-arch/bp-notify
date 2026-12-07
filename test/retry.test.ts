@@ -288,6 +288,10 @@ describe('retry worker (T210)', () => {
     );
     await db.pool.query(
       `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
+       VALUES ('n-notpl-exp', 'venue-1', 'c-exp', REPEAT('h', 64), 'email', 'missing_tpl', 'es', 'queued', 0, DATE_SUB(NOW(), INTERVAL 1 MINUTE), NULL)`,
+    );
+    await db.pool.query(
+      `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
        VALUES ('n-notpl', 'venue-1', null, REPEAT('g', 64), 'email', 'missing_tpl', 'es', 'queued', 0, DATE_SUB(NOW(), INTERVAL 1 MINUTE), ?)`,
       [JSON.stringify({ orderId: 'ord-str' })],
     );
@@ -310,6 +314,10 @@ describe('retry worker (T210)', () => {
       "SELECT status, last_error FROM notifications WHERE id = 'n-notpl'",
     );
     expect(notpl[0]).toEqual({ status: 'failed', last_error: 'template_missing' });
+    const [notplExp] = await db.pool.query<RowDataPacket[]>(
+      "SELECT status, last_error FROM notifications WHERE id = 'n-notpl-exp'",
+    );
+    expect(notplExp[0]).toEqual({ status: 'failed', last_error: 'template_missing' });
     await w.stop();
     await w.stop();
 

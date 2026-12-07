@@ -1,22 +1,29 @@
 import { randomUUID } from 'node:crypto';
-import { createLogger, runMigrations } from '@barpraza/service-kit';
-import { startMysql, type MysqlHandle, type TestDatabase } from '@barpraza/testing';
+import { createBroker, createLogger, runMigrations, type Broker } from '@barpraza/service-kit';
+import { startMysql, startRabbit, type MysqlHandle, type RabbitHandle, type TestDatabase } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNotifyService } from '../src/application/notify.service.js';
 import { createRetryWorker } from '../src/application/retry.worker.js';
+import { startNotifyConsumer } from '../src/consumers/notify.consumer.js';
 
 let mysql: MysqlHandle;
+let rabbit: RabbitHandle;
 let db: TestDatabase;
+let broker: Broker;
 
 beforeAll(async () => {
   mysql = await startMysql();
+  rabbit = await startRabbit();
   db = await mysql.createDatabase();
   await runMigrations(db.pool, 'migrations');
+  broker = createBroker(rabbit.url, { declareExchanges: true });
 });
 
 afterAll(async () => {
+  await broker?.close();
   await db?.drop();
+  await rabbit?.stop();
   await mysql?.stop();
 });
 
@@ -28,8 +35,8 @@ beforeEach(async () => {
   await db.pool.query('DELETE FROM inbox');
 });
 
-describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', () => {
-  it('sets a 2-minute grace lease on insert, clears it on send, and recovers a crash-window row when due', async () => {
+describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2, F5)', () => {
+  it('inserts order row due at once (next_retry_at ~ NOW) and delivers on worker tick', async () => {
     const sent: string[] = [];
     const service = createNotifyService({
       pool: db.pool,
@@ -63,7 +70,8 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
     const conn = await db.pool.getConnection();
     try {
       await conn.beginTransaction();
-      await service.prepareEvent(event, conn);
+      const job = await service.prepareEvent(event, conn);
+      expect(job).toBeNull();
       await conn.commit();
     } finally {
       conn.release();
@@ -74,8 +82,8 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
     );
     expect(inserted[0]?.['status']).toBe('queued');
     expect(inserted[0]?.['next_retry_at']).not.toBeNull();
-    expect(Number(inserted[0]?.['seconds_ahead'])).toBeGreaterThanOrEqual(90);
-    expect(Number(inserted[0]?.['seconds_ahead'])).toBeLessThanOrEqual(130);
+    expect(Number(inserted[0]?.['seconds_ahead'])).toBeLessThanOrEqual(5);
+    expect(sent).toHaveLength(0);
 
     const worker = createRetryWorker({
       pool: db.pool,
@@ -85,10 +93,6 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
       onError: () => undefined,
     });
 
-    await worker.runTick();
-    expect(sent).toHaveLength(0);
-
-    await db.pool.query('UPDATE notifications SET next_retry_at = DATE_SUB(NOW(3), INTERVAL 1 SECOND)');
     await worker.runTick();
 
     expect(sent).toEqual(['grace@example.com']);
@@ -145,7 +149,7 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
     const conn2 = await db.pool.getConnection();
     try {
       await conn2.beginTransaction();
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'consent.changed',
@@ -171,11 +175,10 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
     }
 
     const [mktRows] = await db.pool.query<RowDataPacket[]>(
-      "SELECT status, attempts, next_retry_at FROM notifications WHERE customer_id = 'cust-mkt'",
+      "SELECT status, attempts FROM notifications WHERE customer_id = 'cust-mkt'",
     );
-    expect(mktRows[0]?.['status']).toBe('failed');
-    expect(mktRows[0]?.['attempts']).toBe(1);
-    expect(mktRows[0]?.['next_retry_at']).toBeNull();
+    expect(mktRows[0]?.['status']).toBe('queued');
+    expect(mktRows[0]?.['attempts']).toBe(0);
 
     const conn3 = await db.pool.getConnection();
     try {
@@ -201,7 +204,7 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
     const [crashExpRows] = await db.pool.query<RowDataPacket[]>(
       "SELECT status, last_error FROM notifications WHERE last_error = 'not_retryable'",
     );
-    expect(crashExpRows).toHaveLength(1);
+    expect(crashExpRows).toHaveLength(2);
     expect(crashExpRows[0]?.['status']).toBe('failed');
 
     const [outbox] = await db.pool.query<RowDataPacket[]>("SELECT id FROM outbox WHERE type = 'notification.failed'");
@@ -257,7 +260,7 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
     }
   });
 
-  it('never leaks export_url to logger, notifications table, or notification.failed outbox on success or failure', async () => {
+  it('never leaks export_url to consumer logger, notifications table, or outbox on success or failure', async () => {
     const logLines: string[] = [];
     const baseLogger = createLogger('info');
     const spyLogger = {
@@ -269,8 +272,10 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
     } as unknown as ReturnType<typeof createLogger>;
 
     let failSend = false;
-    const service = createNotifyService({
+    const consumer = await startNotifyConsumer({
+      broker,
       pool: db.pool,
+      logger: spyLogger,
       mailSender: {
         send: async () => {
           if (failSend) throw new Error('mail_down');
@@ -280,46 +285,59 @@ describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', (
       venueId: 'venue-1',
     });
 
-    const secretUrl = 'https://exports.barpraza.gal/top-secret-export-999';
-    const makeExportEvent = () => ({
-      id: randomUUID(),
-      type: 'customer.export_ready' as const,
-      occurred_at: new Date().toISOString(),
-      producer: 'customers' as const,
-      venue_id: 'venue-1',
-      data: {
-        customer_id: 'cust-sec',
-        email: 'sec@example.com',
-        export_url: secretUrl,
-        expires_at: '2026-12-08T12:00:00.000Z',
-        locale: 'gl' as const,
-      },
-    });
+    try {
+      const secretUrl = 'https://exports.barpraza.gal/top-secret-export-999';
+      const ch = await broker.confirmChannel();
+      const publishExport = (id: string) => {
+        ch.publish(
+          'bp.events',
+          'customer.export_ready',
+          Buffer.from(
+            JSON.stringify({
+              id,
+              type: 'customer.export_ready',
+              occurred_at: new Date().toISOString(),
+              producer: 'customers',
+              venue_id: 'venue-1',
+              data: {
+                customer_id: 'cust-sec',
+                email: 'sec@example.com',
+                export_url: secretUrl,
+                expires_at: '2026-12-08T12:00:00.000Z',
+                locale: 'gl',
+              },
+            }),
+          ),
+          { persistent: true, messageId: id, contentType: 'application/json' },
+        );
+      };
 
-    const runOne = async () => {
-      const conn = await db.pool.getConnection();
-      try {
-        await conn.beginTransaction();
-        const job = await service.prepareEvent(makeExportEvent(), conn);
-        await conn.commit();
-        if (job) await service.deliverAfterCommit(job);
-      } catch (error) {
-        spyLogger.error({ err: error instanceof Error ? error.message : String(error) }, 'delivery failed');
-      } finally {
-        conn.release();
-      }
-    };
+      publishExport(randomUUID());
+      await ch.waitForConfirms();
+      await vi.waitFor(async () => {
+        const [rows] = await db.pool.query<RowDataPacket[]>(
+          "SELECT status, attempts, provider_id FROM notifications WHERE status = 'sent'",
+        );
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toEqual({ status: 'sent', attempts: 1, provider_id: 'ok-sec' });
+      });
 
-    await runOne();
-    failSend = true;
-    await runOne();
+      failSend = true;
+      publishExport(randomUUID());
+      await ch.waitForConfirms();
+      await vi.waitFor(async () => {
+        const [rows] = await db.pool.query<RowDataPacket[]>("SELECT status FROM notifications WHERE status = 'failed'");
+        expect(rows).toHaveLength(1);
+      });
+      await ch.close();
 
-    const [nRows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM notifications');
-    const [oRows] = await db.pool.query<RowDataPacket[]>("SELECT * FROM outbox WHERE type = 'notification.failed'");
-    expect(nRows).toHaveLength(2);
-    expect(oRows).toHaveLength(1);
-    expect(logLines.join(' ')).not.toContain(secretUrl);
-    expect(JSON.stringify(nRows)).not.toContain(secretUrl);
-    expect(JSON.stringify(oRows)).not.toContain(secretUrl);
+      const [nRows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM notifications');
+      const [oRows] = await db.pool.query<RowDataPacket[]>("SELECT * FROM outbox WHERE type = 'notification.failed'");
+      expect(logLines.join(' ')).not.toContain(secretUrl);
+      expect(JSON.stringify(nRows)).not.toContain(secretUrl);
+      expect(JSON.stringify(oRows)).not.toContain(secretUrl);
+    } finally {
+      await consumer.stop();
+    }
   });
 });

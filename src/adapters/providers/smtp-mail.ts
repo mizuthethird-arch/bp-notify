@@ -36,7 +36,8 @@ async function sendCommand(socket: Socket, command: string, expectedCode: number
   socket.write(`${command}\r\n`);
   const reply = await readReply(socket);
   if (reply.code !== expectedCode) {
-    throw new Error(`SMTP ${command.split(' ')[0]} failed: ${reply.text}`);
+    const cmdName = (command.split(' ')[0] ?? 'cmd').toLowerCase();
+    throw new Error(`smtp_${cmdName}_${String(reply.code)}`);
   }
   return reply.text;
 }
@@ -57,7 +58,7 @@ export function createSmtpMailSender(config: SmtpMailConfig): MailSender {
       try {
         const greeting = await readReply(socket);
         if (greeting.code !== 220) {
-          throw new Error(`SMTP greeting failed: ${greeting.text}`);
+          throw new Error(`smtp_greeting_${String(greeting.code)}`);
         }
         await sendCommand(socket, 'EHLO bp-notify', 250);
         await sendCommand(socket, `MAIL FROM:<${sanitizeAddress(config.from)}>`, 250);

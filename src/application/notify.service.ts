@@ -19,6 +19,7 @@ import {
   saveOrderContact,
 } from '../infrastructure/contacts.repository.js';
 import {
+  FIRST_SEND_GRACE_MINUTES,
   deleteNotificationsByCustomer,
   getNotificationAttempts,
   insertNotification,
@@ -58,11 +59,10 @@ export interface MarketingInput {
 }
 
 /**
- * Coordinates event handling, template rendering, consent/erasure, sending, and retry/outbox logging.
+ * Coordinates event preparation, template rendering, consent/erasure, and post-commit delivery.
  *
- * Mail delivery runs outside the inbox DB transaction (prepareEvent commits the queued row first, then
- * deliverAfterCommit sends the mail and records status in a short second transaction). A crash between
- * commit and send leaves a queued row that the retry worker picks up; templates must be safe to repeat.
+ * Order rows are queued due immediately (next_retry_at = NOW) and sent by the retry worker.
+ * Non-retryable export rows use a 2-minute grace lease and are sent post-commit via deliverAfterCommit.
  */
 export function createNotifyService(deps: NotifyServiceDeps) {
   const outbox = createOutbox({ producer: 'notify', venueId: deps.venueId });
@@ -90,18 +90,6 @@ export function createNotifyService(deps: NotifyServiceDeps) {
       error: errorMessage.slice(0, 500),
     });
     return 'failed';
-  }
-
-  async function attemptInTx(tx: PoolConnection, input: DeliveryInput): Promise<'sent' | 'retry' | 'failed'> {
-    const attempt = (await getNotificationAttempts(tx, input.id)) + 1;
-    try {
-      const result = await deps.mailSender.send(input.message);
-      await markNotificationSent(tx, input.id, result.providerId, attempt);
-      return 'sent';
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      return recordFailure(tx, input, attempt, errorMessage);
-    }
   }
 
   async function deliverAfterCommit(input: DeliveryInput): Promise<'sent' | 'retry' | 'failed'> {
@@ -133,6 +121,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
       if (!allowed) return null;
     }
 
+    const retryable = Boolean(intent.storeVariables && intent.variables.orderId);
     const id = await insertNotification(tx, {
       venueId: intent.venueId,
       customerId: intent.customerId,
@@ -141,8 +130,11 @@ export function createNotifyService(deps: NotifyServiceDeps) {
       channel: intent.channel,
       template: intent.template,
       locale: intent.locale,
+      graceMinutes: retryable ? 0 : FIRST_SEND_GRACE_MINUTES,
       variables: intent.storeVariables ? intent.variables : null,
     });
+
+    if (retryable) return { id, job: null };
 
     const template = await findTemplate(tx, intent.template, intent.channel, intent.locale);
     if (!template) return { id, job: null };
@@ -155,7 +147,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
         venueId: intent.venueId,
         channel: intent.channel,
         recipient: intent.recipient,
-        retryable: Boolean(intent.storeVariables && intent.variables.orderId),
+        retryable: false,
         message: {
           to: intent.recipient,
           subject: rendered.subject,
@@ -227,12 +219,6 @@ export function createNotifyService(deps: NotifyServiceDeps) {
     prepareEvent,
     deliverAfterCommit,
 
-    async handleEvent(event: EventEnvelope, tx: PoolConnection): Promise<void> {
-      const job = await prepareEvent(event, tx);
-      if (!job) return;
-      await attemptInTx(tx, job);
-    },
-
     async sendMarketingNotification(tx: PoolConnection, input: MarketingInput): Promise<string | null> {
       const queued = await queueIntent(tx, {
         venueId: input.venueId,
@@ -247,24 +233,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
         storeVariables: true,
         variables: input.variables,
       });
-      if (!queued) return null;
-      if (queued.job) await attemptInTx(tx, queued.job);
-      return queued.id;
-    },
-
-    async retryDelivery(input: DeliveryInput): Promise<'sent' | 'retry' | 'failed'> {
-      const conn = await deps.pool.getConnection();
-      try {
-        await conn.beginTransaction();
-        const outcome = await attemptInTx(conn, input);
-        await conn.commit();
-        return outcome;
-      } catch (error) {
-        await conn.rollback().catch(() => undefined);
-        throw error;
-      } finally {
-        conn.release();
-      }
+      return queued?.id ?? null;
     },
   };
 }

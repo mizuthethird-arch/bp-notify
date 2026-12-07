@@ -6,8 +6,8 @@ import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createSmtpMailSender } from '../src/adapters/providers/smtp-mail.js';
 import { createNotifyService } from '../src/application/notify.service.js';
+import { createRetryWorker } from '../src/application/retry.worker.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../src/domain/retry.js';
-import { getNotificationAttempts } from '../src/infrastructure/notifications.repository.js';
 
 let mysql: MysqlHandle;
 let db: TestDatabase;
@@ -96,13 +96,20 @@ describe('delivery, SMTP mail sender, and retries', () => {
     try {
       const mailSender = createSmtpMailSender({ host: '127.0.0.1', port: smtp.port, from: 'no-reply@barpraza.gal' });
       const service = createNotifyService({ pool: db.pool, mailSender, venueId: 'venue-1' });
+      const worker = createRetryWorker({
+        pool: db.pool,
+        notifyService: service,
+        pollMs: 30_000,
+        contactRetentionDays: 90,
+        onError: () => undefined,
+      });
       const conn = await db.pool.getConnection();
       try {
         await conn.beginTransaction();
         await conn.query(
           "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-99', 'venue-1', 'ord99@example.com', null, 'es')",
         );
-        await service.handleEvent(
+        await service.prepareEvent(
           {
             id: randomUUID(),
             type: 'order.status_changed',
@@ -117,6 +124,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       } finally {
         conn.release();
       }
+      await worker.runTick();
 
       expect(smtp.received).toHaveLength(1);
       expect(smtp.received[0]).toContain('ord-99');
@@ -158,7 +166,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await conn.query(
         "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.created',
@@ -177,7 +185,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.status_changed',
@@ -193,26 +201,31 @@ describe('delivery, SMTP mail sender, and retries', () => {
       conn.release();
     }
 
-    const [initial] = await db.pool.query<RowDataPacket[]>(
-      'SELECT id, status, attempts, next_retry_at FROM notifications',
-    );
+    const [initial] = await db.pool.query<RowDataPacket[]>('SELECT id, status, attempts FROM notifications');
     const id = String(initial[0]?.['id']);
     expect(initial[0]?.['status']).toBe('queued');
-    expect(initial[0]?.['attempts']).toBe(1);
-    expect(new Date(String(initial[0]?.['next_retry_at'])).toISOString()).toBe('2026-12-07T12:01:00.000Z');
+    expect(initial[0]?.['attempts']).toBe(0);
 
     const input = {
       id,
       venueId: 'venue-1',
       channel: 'email' as const,
-      recipient: 'order-ord-fail@orders.barpraza.gal',
+      recipient: 'fail@example.com',
       retryable: true,
-      message: { to: 'order-ord-fail@orders.barpraza.gal', subject: 's', html: 'h', text: 't' },
+      message: { to: 'fail@example.com', subject: 's', html: 'h', text: 't' },
     };
 
-    expect(await service.retryDelivery(input)).toBe('retry');
-    expect(await service.retryDelivery(input)).toBe('retry');
-    expect(await service.retryDelivery(input)).toBe('failed');
+    expect(await service.deliverAfterCommit(input)).toBe('retry');
+    const [after1] = await db.pool.query<RowDataPacket[]>(
+      'SELECT status, attempts, next_retry_at FROM notifications WHERE id = ?',
+      [id],
+    );
+    expect(after1[0]?.['status']).toBe('queued');
+    expect(after1[0]?.['attempts']).toBe(1);
+    expect(new Date(String(after1[0]?.['next_retry_at'])).toISOString()).toBe('2026-12-07T12:01:00.000Z');
+    expect(await service.deliverAfterCommit(input)).toBe('retry');
+    expect(await service.deliverAfterCommit(input)).toBe('retry');
+    expect(await service.deliverAfterCommit(input)).toBe('failed');
 
     const [finalRows] = await db.pool.query<RowDataPacket[]>(
       'SELECT status, attempts, last_error FROM notifications WHERE id = ?',
@@ -249,7 +262,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
     try {
       const sender1 = createSmtpMailSender({ host: '127.0.0.1', port: port1, from: 'a@b.test' });
       await expect(sender1.send({ to: 'c@d.test', subject: 's', html: 'h', text: 't' })).rejects.toThrow(
-        'SMTP greeting failed',
+        'smtp_greeting_421',
       );
     } finally {
       await new Promise<void>((resolve) => badGreetingServer.close(() => resolve()));
@@ -261,7 +274,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       socket.on('data', (chunk) => {
         const cmd = chunk.toString('utf8').trim().toUpperCase();
         if (cmd.startsWith('EHLO') || cmd.startsWith('MAIL FROM')) socket.write('250 Ok\r\n');
-        else if (cmd.startsWith('RCPT TO')) socket.write('550 No such user\r\n');
+        else if (cmd.startsWith('RCPT TO')) socket.write('550 5.1.1 <echo@example.com> No such user\r\n');
       });
     });
     await new Promise<void>((resolve) => rejectRcptServer.listen(0, '127.0.0.1', resolve));
@@ -270,8 +283,8 @@ describe('delivery, SMTP mail sender, and retries', () => {
 
     try {
       const sender2 = createSmtpMailSender({ host: '127.0.0.1', port: port2, from: 'a@b.test' });
-      await expect(sender2.send({ to: 'c@d.test', subject: 's', html: 'h', text: 't' })).rejects.toThrow(
-        'SMTP RCPT failed',
+      await expect(sender2.send({ to: 'echo@example.com', subject: 's', html: 'h', text: 't' })).rejects.toThrow(
+        'smtp_rcpt_550',
       );
     } finally {
       await new Promise<void>((resolve) => rejectRcptServer.close(() => resolve()));
@@ -281,36 +294,51 @@ describe('delivery, SMTP mail sender, and retries', () => {
     await expect(deadSender.send({ to: 'c@d.test', subject: 's', html: 'h', text: 't' })).rejects.toThrow();
   });
 
-  it('rolls back retryDelivery when database connection fails', async () => {
-    expect(await getNotificationAttempts(db.pool, 'missing-id')).toBe(0);
-
-    const failingPool = {
-      getConnection: async () => ({
-        beginTransaction: async () => undefined,
-        query: async () => {
-          throw new Error('db_down');
-        },
-        rollback: async () => {
-          throw new Error('rollback_ignored');
-        },
-        release: () => undefined,
-      }),
-    } as unknown as typeof db.pool;
+  it('queues marketing notification without sending inline', async () => {
+    const sent: string[] = [];
     const service = createNotifyService({
-      pool: failingPool,
-      mailSender: { send: async () => ({ providerId: 'x' }) },
+      pool: db.pool,
+      mailSender: {
+        send: async (msg) => {
+          sent.push(msg.to);
+          return { providerId: 'm-mkt' };
+        },
+      },
       venueId: 'venue-1',
     });
-    await expect(
-      service.retryDelivery({
-        id: 'id-1',
+    const conn = await db.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await service.prepareEvent(
+        {
+          id: randomUUID(),
+          type: 'consent.changed',
+          occurred_at: new Date().toISOString(),
+          producer: 'customers',
+          venue_id: 'venue-1',
+          data: { customer_id: 'c-mkt-q', kind: 'marketing', granted: 'true' },
+        },
+        conn,
+      );
+      const id = await service.sendMarketingNotification(conn, {
         venueId: 'venue-1',
+        customerId: 'c-mkt-q',
+        recipient: 'mktq@example.com',
         channel: 'email',
-        recipient: 'a@b.test',
-        retryable: true,
-        message: { to: 'a@b.test', subject: 's', html: 'h', text: 't' },
-      }),
-    ).rejects.toThrow('db_down');
+        template: 'order_confirmed',
+        locale: 'es',
+        variables: { orderNumber: '1', pickupAt: '14:00', totalEur: '5.00' },
+      });
+      expect(id).toBeTypeOf('string');
+      await conn.commit();
+    } finally {
+      conn.release();
+    }
+    expect(sent).toHaveLength(0);
+    const [rows] = await db.pool.query<RowDataPacket[]>(
+      "SELECT status FROM notifications WHERE customer_id = 'c-mkt-q'",
+    );
+    expect(rows[0]?.['status']).toBe('queued');
   });
 
   it('handles non-Error throws with default clock', async () => {
@@ -329,7 +357,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await conn.query(
         "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.created',
@@ -351,6 +379,14 @@ describe('delivery, SMTP mail sender, and retries', () => {
     } finally {
       conn.release();
     }
+    const worker = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
+    await worker.runTick();
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT last_error FROM notifications');
     expect(rows[0]?.['last_error']).toBe('raw_failure');
   });
@@ -374,7 +410,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await conn.query(
         "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.created',
@@ -394,7 +430,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.created',
@@ -413,7 +449,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.status_changed',
@@ -424,7 +460,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.cancelled',
@@ -435,7 +471,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.created',
@@ -454,7 +490,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.status_changed',
@@ -469,6 +505,14 @@ describe('delivery, SMTP mail sender, and retries', () => {
     } finally {
       conn.release();
     }
+    const worker = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
+    await worker.runTick();
 
     expect(sent).toHaveLength(3);
     expect(sent.every((m) => m.to === 'real-user@example.com')).toBe(true);
@@ -503,7 +547,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await db.pool.query(
         "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-e1', 'venue-1', 'del@example.com', 'cust-del', 'es')",
       );
-      await service.handleEvent(
+      const job = await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'customer.export_ready',
@@ -520,7 +564,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'customer.erasure_requested',
@@ -532,6 +576,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         conn,
       );
       await conn.commit();
+      if (job) await service.deliverAfterCommit(job);
     } finally {
       conn.release();
     }
