@@ -12,7 +12,7 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
   - `customer.erasure_requested` (deletes `notifications`, `customer_consents`, and `order_contacts` for the customer)
   - `customer.export_ready` (sends `data_export` without storing or logging `export_url`)
 - **Produced (outbox)**:
-  - `notification.failed` (emitted after 3 retry failures at 1, 5, and 30 minutes)
+  - `notification.failed` (emitted immediately on first failure for non-retryable mails such as `data_export`, or after 3 retry failures at 1, 5, and 30 minutes for order mails; crash-window rows use a 2-minute grace lease)
 
 ## Environment Variables
 

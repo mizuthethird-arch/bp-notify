@@ -45,14 +45,19 @@ interface DueRow extends RowDataPacket {
   variables: string | Record<string, string> | null;
 }
 
+/** Grace period before the retry worker claims a newly queued row, letting post-commit delivery finish first. */
+export const FIRST_SEND_GRACE_MINUTES = 2;
+
 /** Inserts a notification row in the caller's transaction and returns its id. */
 export async function insertNotification(tx: PoolConnection, row: NewNotificationRow): Promise<string> {
   const id = randomUUID();
   const status = row.status ?? 'queued';
   const variablesJson = row.variables ? JSON.stringify(row.variables) : null;
+  const nextRetrySql =
+    status === 'queued' ? `DATE_ADD(NOW(3), INTERVAL ${String(FIRST_SEND_GRACE_MINUTES)} MINUTE)` : 'NULL';
   await tx.query(
-    `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, phone_last3, channel, template, locale, status, attempts, last_error, variables)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+    `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, phone_last3, channel, template, locale, status, attempts, next_retry_at, last_error, variables)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ${nextRetrySql}, ?, ?)`,
     [
       id,
       row.venueId,

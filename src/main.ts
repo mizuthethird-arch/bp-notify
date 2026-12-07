@@ -1,20 +1,10 @@
-import {
-  REDACTED_KEYS,
-  createBroker,
-  createLogger,
-  createPool,
-  createRelay,
-  listenForShutdown,
-  redact,
-} from '@barpraza/service-kit';
+import { createBroker, createLogger, createPool, createRelay, listenForShutdown } from '@barpraza/service-kit';
 import { createSmtpMailSender } from './adapters/providers/smtp-mail.js';
 import { buildApp } from './app.js';
 import { createNotifyService } from './application/notify.service.js';
 import { createRetryWorker } from './application/retry.worker.js';
 import { loadNotifyConfig } from './config.js';
 import { startNotifyConsumer } from './consumers/notify.consumer.js';
-
-if (!REDACTED_KEYS.includes('export_url')) REDACTED_KEYS.push('export_url');
 
 const config = loadNotifyConfig();
 const logger = createLogger(config.LOG_LEVEL);
@@ -37,7 +27,7 @@ const relay = createRelay({
   pool,
   broker,
   onError: (error) =>
-    logger.error(redact({ err: error instanceof Error ? error.message : String(error) }), 'outbox relay failed'),
+    logger.error({ err: error instanceof Error ? error.message : String(error) }, 'outbox relay failed'),
 });
 relay.start();
 
@@ -48,7 +38,7 @@ const retryWorker = createRetryWorker({
   contactRetentionDays: config.CONTACT_RETENTION_DAYS,
   venueId: config.VENUE_ID,
   onError: (error) =>
-    logger.error(redact({ err: error instanceof Error ? error.message : String(error) }), 'retry worker failed'),
+    logger.error({ err: error instanceof Error ? error.message : String(error) }, 'retry worker failed'),
 });
 retryWorker.start();
 

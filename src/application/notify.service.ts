@@ -43,6 +43,7 @@ export interface DeliveryInput {
   venueId: string;
   channel: NotificationChannel;
   recipient: string;
+  retryable: boolean;
   message: MailMessage;
 }
 
@@ -75,10 +76,12 @@ export function createNotifyService(deps: NotifyServiceDeps) {
     attempt: number,
     errorMessage: string,
   ): Promise<'retry' | 'failed'> {
-    const decision = nextRetryDecision(attempt, nowFn(), delaysMs);
-    if (!decision.exhausted) {
-      await scheduleNotificationRetry(tx, input.id, attempt, decision.nextRetryAt, errorMessage);
-      return 'retry';
+    if (input.retryable) {
+      const decision = nextRetryDecision(attempt, nowFn(), delaysMs);
+      if (!decision.exhausted) {
+        await scheduleNotificationRetry(tx, input.id, attempt, decision.nextRetryAt, errorMessage);
+        return 'retry';
+      }
     }
     await markNotificationFailed(tx, input.id, attempt, errorMessage);
     await outbox.enqueue(tx, 'notification.failed', {
@@ -152,6 +155,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
         venueId: intent.venueId,
         channel: intent.channel,
         recipient: intent.recipient,
+        retryable: Boolean(intent.storeVariables && intent.variables.orderId),
         message: {
           to: intent.recipient,
           subject: rendered.subject,

@@ -206,6 +206,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       venueId: 'venue-1',
       channel: 'email' as const,
       recipient: 'order-ord-fail@orders.barpraza.gal',
+      retryable: true,
       message: { to: 'order-ord-fail@orders.barpraza.gal', subject: 's', html: 'h', text: 't' },
     };
 
@@ -306,6 +307,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         venueId: 'venue-1',
         channel: 'email',
         recipient: 'a@b.test',
+        retryable: true,
         message: { to: 'a@b.test', subject: 's', html: 'h', text: 't' },
       }),
     ).rejects.toThrow('db_down');
