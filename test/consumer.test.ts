@@ -208,6 +208,10 @@ describe('notify.events consumer', () => {
       },
     } as typeof db.pool;
 
+    if (stopConsumer) {
+      await stopConsumer();
+      stopConsumer = undefined;
+    }
     const c2 = await startNotifyConsumer({
       broker,
       pool: spyPool,
@@ -229,7 +233,7 @@ describe('notify.events consumer', () => {
         }),
       );
       await vi.waitFor(() => {
-        expect(errorLogs.length).toBeGreaterThanOrEqual(1);
+        expect(JSON.stringify(errorLogs)).toContain('MysqlError');
       });
       const serialized = JSON.stringify(errorLogs);
       expect(serialized).not.toContain(email);

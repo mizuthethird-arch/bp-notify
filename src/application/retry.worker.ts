@@ -37,14 +37,14 @@ export function createRetryWorker(options: RetryWorkerOptions) {
   }
 
   async function buildJob(row: DueNotificationRow): Promise<DeliveryInput | null> {
+    const template = await findTemplate(options.pool, row.template, row.channel, row.locale);
+    if (!template) return failRow(row, 'template_missing');
+
     const vars = row.variables;
     if (!vars?.orderId) return failRow(row, 'not_retryable');
 
     const contact = await findOrderContact(options.pool, vars.orderId);
     if (!contact) return failRow(row, 'contact_missing');
-
-    const template = await findTemplate(options.pool, row.template, row.channel, row.locale);
-    if (!template) return failRow(row, 'template_missing');
 
     const rendered = renderTemplate(template, vars);
     return {

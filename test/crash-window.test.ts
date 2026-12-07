@@ -102,8 +102,6 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
   });
 
   it('fails customer.export_ready and marketing without orderId on first send failure and marks crash-window export as not_retryable', async () => {
-
-  it('fails customer.export_ready and marketing without orderId on first send failure and marks crash-window export as not_retryable', async () => {
     const service = createNotifyService({
       pool: db.pool,
       mailSender: {
@@ -151,7 +149,7 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     const conn2 = await db.pool.getConnection();
     try {
       await conn2.beginTransaction();
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'consent.changed',
@@ -177,11 +175,10 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     }
 
     const [mktRows] = await db.pool.query<RowDataPacket[]>(
-      "SELECT status, attempts, next_retry_at FROM notifications WHERE customer_id = 'cust-mkt'",
+      "SELECT status, attempts FROM notifications WHERE customer_id = 'cust-mkt'",
     );
-    expect(mktRows[0]?.['status']).toBe('failed');
-    expect(mktRows[0]?.['attempts']).toBe(1);
-    expect(mktRows[0]?.['next_retry_at']).toBeNull();
+    expect(mktRows[0]?.['status']).toBe('queued');
+    expect(mktRows[0]?.['attempts']).toBe(0);
 
     const conn3 = await db.pool.getConnection();
     try {
@@ -207,7 +204,7 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     const [crashExpRows] = await db.pool.query<RowDataPacket[]>(
       "SELECT status, last_error FROM notifications WHERE last_error = 'not_retryable'",
     );
-    expect(crashExpRows).toHaveLength(1);
+    expect(crashExpRows).toHaveLength(2);
     expect(crashExpRows[0]?.['status']).toBe('failed');
 
     const [outbox] = await db.pool.query<RowDataPacket[]>("SELECT id FROM outbox WHERE type = 'notification.failed'");

@@ -15,6 +15,12 @@ export interface NotifyConsumerOptions {
   recipientSalt?: string;
 }
 
+function safeErrorMeta(error: unknown): { errorName: string; errorCode?: string } {
+  if (!(error instanceof Error)) return { errorName: 'UnknownError' };
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' ? { errorName: error.name, errorCode: code } : { errorName: error.name };
+}
+
 /** Starts the RabbitMQ consumer on notify.events with inbox deduplication. */
 export async function startNotifyConsumer(options: NotifyConsumerOptions): Promise<Consumer> {
   const service = createNotifyService({
@@ -34,13 +40,13 @@ export async function startNotifyConsumer(options: NotifyConsumerOptions): Promi
       if (job) {
         setImmediate(() => {
           void service.deliverAfterCommit(job).catch((error) => {
-            options.logger.error({ err: error }, 'notify post-commit delivery error');
+            options.logger.error(safeErrorMeta(error), 'notify post-commit delivery error');
           });
         });
       }
     },
     onError: (error) => {
-      options.logger.error({ err: error }, 'notify consumer error');
+      options.logger.error(safeErrorMeta(error), 'notify consumer error');
     },
   });
 }

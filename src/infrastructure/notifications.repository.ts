@@ -14,6 +14,7 @@ export interface NewNotificationRow {
   template: string;
   locale: Locale;
   status?: 'queued' | 'skipped';
+  graceMinutes?: number;
   lastError?: string | null;
   variables?: Record<string, string> | null;
 }
@@ -54,7 +55,11 @@ export async function insertNotification(tx: PoolConnection, row: NewNotificatio
   const status = row.status ?? 'queued';
   const variablesJson = row.variables ? JSON.stringify(row.variables) : null;
   const nextRetrySql =
-    status === 'queued' ? `DATE_ADD(NOW(3), INTERVAL ${String(FIRST_SEND_GRACE_MINUTES)} MINUTE)` : 'NULL';
+    status !== 'queued'
+      ? 'NULL'
+      : row.graceMinutes && row.graceMinutes > 0
+        ? `DATE_ADD(NOW(3), INTERVAL ${String(row.graceMinutes)} MINUTE)`
+        : 'NOW(3)';
   await tx.query(
     `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, phone_last3, channel, template, locale, status, attempts, next_retry_at, last_error, variables)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ${nextRetrySql}, ?, ?)`,
@@ -86,7 +91,7 @@ export async function claimDueNotifications(tx: PoolConnection, limit = 20): Pro
   const [rows] = await tx.query<DueRow[]>(
     `SELECT id, venue_id, customer_id, channel, template, locale, attempts, variables
      FROM notifications
-     WHERE status = 'queued' AND next_retry_at <= NOW()
+     WHERE status = 'queued' AND next_retry_at <= NOW(3)
      ORDER BY next_retry_at ASC
      LIMIT ?
      FOR UPDATE SKIP LOCKED`,

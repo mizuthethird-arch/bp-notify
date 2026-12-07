@@ -72,7 +72,7 @@ describe('notify security & privacy', () => {
       expect(sent).toHaveLength(0);
 
       // Grant marketing consent via consent.changed
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'consent.changed',
@@ -84,7 +84,7 @@ describe('notify security & privacy', () => {
         conn,
       );
 
-      // Now marketing notification is sent and logged with hashed recipient
+      // Now marketing notification is queued and logged with hashed recipient
       const sentId = await service.sendMarketingNotification(conn, {
         venueId: 'venue-1',
         customerId: 'cust-1',
@@ -95,7 +95,6 @@ describe('notify security & privacy', () => {
         variables: { orderNumber: '1', pickupAt: '13:30', totalEur: '10.00' },
       });
       expect(sentId).toBeTypeOf('string');
-      expect(sent).toEqual(['cust1@example.com']);
 
       const [beforeErasure] = await conn.query<RowDataPacket[]>(
         'SELECT recipient_hash FROM notifications WHERE customer_id = ?',
@@ -105,7 +104,7 @@ describe('notify security & privacy', () => {
       expect(beforeErasure[0]?.['recipient_hash']).toBe(hashRecipient('cust1@example.com', 'test-salt'));
 
       // Erasure deletes all rows for cust-1
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'customer.erasure_requested',
@@ -129,7 +128,7 @@ describe('notify security & privacy', () => {
       expect(afterConsents).toHaveLength(0);
 
       // Non-ready status_changed, null reason cancelled, and null customer_id consent/erasure
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.cancelled',
@@ -140,7 +139,7 @@ describe('notify security & privacy', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'order.status_changed',
@@ -151,7 +150,7 @@ describe('notify security & privacy', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'consent.changed',
@@ -162,7 +161,7 @@ describe('notify security & privacy', () => {
         },
         conn,
       );
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'customer.erasure_requested',
@@ -175,7 +174,7 @@ describe('notify security & privacy', () => {
       );
 
       // Missing template inserts notification row without crashing when consent is granted
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'consent.changed',
@@ -205,7 +204,7 @@ describe('notify security & privacy', () => {
       expect(await findTemplate(conn, 'no_such_key', 'email', 'gl')).toBeNull();
       expect(await findTemplate(conn, 'no_such_key', 'email', 'es')).toBeNull();
       expect(await hasMarketingConsent(conn, 'never-seen-customer')).toBe(false);
-      await service.handleEvent(
+      await service.prepareEvent(
         {
           id: randomUUID(),
           type: 'consent.changed',
