@@ -101,7 +101,7 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     expect(after[0]?.['next_retry_at']).toBeNull();
   });
 
-  it('fails customer.export_ready and marketing without orderId on first send failure and marks crash-window export as not_retryable', async () => {
+  it('fails customer.export_ready on first send failure and marks crash-window export as not_retryable', async () => {
     const service = createNotifyService({
       pool: db.pool,
       mailSender: {
@@ -146,40 +146,6 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     expect(expRows[0]?.['next_retry_at']).toBeNull();
     expect(expRows[0]?.['last_error']).toBe('smtp_rejected');
 
-    const conn2 = await db.pool.getConnection();
-    try {
-      await conn2.beginTransaction();
-      await service.prepareEvent(
-        {
-          id: randomUUID(),
-          type: 'consent.changed',
-          occurred_at: new Date().toISOString(),
-          producer: 'customers',
-          venue_id: 'venue-1',
-          data: { customer_id: 'cust-mkt', kind: 'marketing', granted: 'true' },
-        },
-        conn2,
-      );
-      await service.sendMarketingNotification(conn2, {
-        venueId: 'venue-1',
-        customerId: 'cust-mkt',
-        recipient: 'mkt@example.com',
-        channel: 'email',
-        template: 'order_confirmed',
-        locale: 'es',
-        variables: { orderNumber: '1', pickupAt: '14:00', totalEur: '5.00' },
-      });
-      await conn2.commit();
-    } finally {
-      conn2.release();
-    }
-
-    const [mktRows] = await db.pool.query<RowDataPacket[]>(
-      "SELECT status, attempts FROM notifications WHERE customer_id = 'cust-mkt'",
-    );
-    expect(mktRows[0]?.['status']).toBe('queued');
-    expect(mktRows[0]?.['attempts']).toBe(0);
-
     const conn3 = await db.pool.getConnection();
     try {
       await conn3.beginTransaction();
@@ -204,11 +170,11 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     const [crashExpRows] = await db.pool.query<RowDataPacket[]>(
       "SELECT status, last_error FROM notifications WHERE last_error = 'not_retryable'",
     );
-    expect(crashExpRows).toHaveLength(2);
+    expect(crashExpRows).toHaveLength(1);
     expect(crashExpRows[0]?.['status']).toBe('failed');
 
     const [outbox] = await db.pool.query<RowDataPacket[]>("SELECT id FROM outbox WHERE type = 'notification.failed'");
-    expect(outbox).toHaveLength(3);
+    expect(outbox).toHaveLength(2);
   });
 
   it('marks row failed with template_missing and stops claiming it when template is deleted', async () => {

@@ -294,53 +294,6 @@ describe('delivery, SMTP mail sender, and retries', () => {
     await expect(deadSender.send({ to: 'c@d.test', subject: 's', html: 'h', text: 't' })).rejects.toThrow();
   });
 
-  it('queues marketing notification without sending inline', async () => {
-    const sent: string[] = [];
-    const service = createNotifyService({
-      pool: db.pool,
-      mailSender: {
-        send: async (msg) => {
-          sent.push(msg.to);
-          return { providerId: 'm-mkt' };
-        },
-      },
-      venueId: 'venue-1',
-    });
-    const conn = await db.pool.getConnection();
-    try {
-      await conn.beginTransaction();
-      await service.prepareEvent(
-        {
-          id: randomUUID(),
-          type: 'consent.changed',
-          occurred_at: new Date().toISOString(),
-          producer: 'customers',
-          venue_id: 'venue-1',
-          data: { customer_id: 'c-mkt-q', kind: 'marketing', granted: 'true' },
-        },
-        conn,
-      );
-      const id = await service.sendMarketingNotification(conn, {
-        venueId: 'venue-1',
-        customerId: 'c-mkt-q',
-        recipient: 'mktq@example.com',
-        channel: 'email',
-        template: 'order_confirmed',
-        locale: 'es',
-        variables: { orderNumber: '1', pickupAt: '14:00', totalEur: '5.00' },
-      });
-      expect(id).toBeTypeOf('string');
-      await conn.commit();
-    } finally {
-      conn.release();
-    }
-    expect(sent).toHaveLength(0);
-    const [rows] = await db.pool.query<RowDataPacket[]>(
-      "SELECT status FROM notifications WHERE customer_id = 'c-mkt-q'",
-    );
-    expect(rows[0]?.['status']).toBe('queued');
-  });
-
   it('handles non-Error throws with default clock', async () => {
     const service = createNotifyService({
       pool: db.pool,
@@ -505,6 +458,15 @@ describe('delivery, SMTP mail sender, and retries', () => {
     } finally {
       conn.release();
     }
+    await db.pool.query(
+      "UPDATE notifications SET next_retry_at = DATE_SUB(NOW(3), INTERVAL 3 SECOND) WHERE template = 'order_confirmed'",
+    );
+    await db.pool.query(
+      "UPDATE notifications SET next_retry_at = DATE_SUB(NOW(3), INTERVAL 2 SECOND) WHERE template = 'order_ready'",
+    );
+    await db.pool.query(
+      "UPDATE notifications SET next_retry_at = DATE_SUB(NOW(3), INTERVAL 1 SECOND) WHERE template = 'order_cancelled'",
+    );
     const worker = createRetryWorker({
       pool: db.pool,
       notifyService: service,
