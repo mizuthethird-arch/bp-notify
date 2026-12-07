@@ -3,7 +3,7 @@ import type { Logger } from 'pino';
 import { createNotifyService } from '../application/notify.service.js';
 import type { MailSender } from '../ports/mail.js';
 
-export const NOTIFY_QUEUE = 'notify.q';
+export const NOTIFY_QUEUE = 'notify.events';
 export const NOTIFY_BINDINGS = ['order.*', 'staff.invited', 'consent.changed', 'customer.erasure_requested'];
 
 export interface NotifyConsumerOptions {
