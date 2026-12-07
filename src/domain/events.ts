@@ -4,6 +4,15 @@ import type { EventEnvelope } from '@barpraza/service-kit';
 export type NotificationChannel = 'email' | 'push' | 'sms' | 'whatsapp';
 export type Locale = 'es' | 'gl';
 
+/** Stored customer contact for an order. */
+export interface StoredOrderContact {
+  orderId: string;
+  venueId: string;
+  email: string;
+  customerId: string | null;
+  locale: Locale;
+}
+
 /** Domain description of a notification triggered by a consumed domain event. */
 export interface NotificationIntent {
   venueId: string;
@@ -15,7 +24,13 @@ export interface NotificationIntent {
   template: string;
   locale: Locale;
   isMarketing: boolean;
+  storeVariables: boolean;
   variables: Record<string, string>;
+}
+
+/** Normalizes any locale string to 'gl' or 'es'. */
+export function normalizeLocale(locale?: string | null): Locale {
+  return locale === 'gl' ? 'gl' : 'es';
 }
 
 /** Computes a SHA-256 hex digest of a recipient identifier so raw PII is not stored in logs. */
@@ -36,81 +51,110 @@ export function isConsentGranted(granted: string): boolean {
   return normalized === 'true' || normalized === 'granted' || normalized === '1';
 }
 
+/** Extracts order contact details from order.created when customer_email is present. */
+export function extractOrderContact(event: EventEnvelope): StoredOrderContact | null {
+  if (event.type !== 'order.created') return null;
+  const email = event.data.customer_email?.trim();
+  if (!email) return null;
+  return {
+    orderId: event.data.order_id,
+    venueId: event.venue_id,
+    email,
+    customerId: event.data.customer_id ?? null,
+    locale: normalizeLocale(event.data.locale),
+  };
+}
+
+function buildIntent(params: {
+  venueId: string;
+  customerId: string | null;
+  recipient: string;
+  salt: string;
+  template: string;
+  locale: Locale;
+  storeVariables: boolean;
+  variables: Record<string, string>;
+}): NotificationIntent {
+  return {
+    venueId: params.venueId,
+    customerId: params.customerId,
+    recipient: params.recipient,
+    recipientHash: hashRecipient(params.recipient, params.salt),
+    phoneLast3: null,
+    channel: 'email',
+    template: params.template,
+    locale: params.locale,
+    isMarketing: false,
+    storeVariables: params.storeVariables,
+    variables: params.variables,
+  };
+}
+
 /** Maps a domain event to a notification intent, or null if the event does not trigger one. */
-export function eventToNotificationIntent(event: EventEnvelope, salt = ''): NotificationIntent | null {
+export function eventToNotificationIntent(
+  event: EventEnvelope,
+  salt = '',
+  storedContact?: Pick<StoredOrderContact, 'email' | 'customerId' | 'locale'> | null,
+): NotificationIntent | null {
   if (event.type === 'order.created') {
-    const recipient = `order-${event.data.order_id}@orders.barpraza.gal`;
-    return {
+    const contact = extractOrderContact(event);
+    if (!contact) return null;
+    return buildIntent({
       venueId: event.venue_id,
-      customerId: null,
-      recipient,
-      recipientHash: hashRecipient(recipient, salt),
-      phoneLast3: null,
-      channel: 'email',
+      customerId: contact.customerId,
+      recipient: contact.email,
+      salt,
       template: 'order_confirmed',
-      locale: 'es',
-      isMarketing: false,
+      locale: contact.locale,
+      storeVariables: true,
       variables: {
+        orderId: event.data.order_id,
         orderNumber: String(event.data.number),
         pickupAt: event.data.pickup_at,
         totalEur: (event.data.total_cents / 100).toFixed(2),
       },
-    };
+    });
   }
 
   if (event.type === 'order.status_changed' && event.data.to === 'ready') {
-    const recipient = `order-${event.data.order_id}@orders.barpraza.gal`;
-    return {
+    if (!storedContact) return null;
+    return buildIntent({
       venueId: event.venue_id,
-      customerId: null,
-      recipient,
-      recipientHash: hashRecipient(recipient, salt),
-      phoneLast3: null,
-      channel: 'email',
+      customerId: storedContact.customerId,
+      recipient: storedContact.email,
+      salt,
       template: 'order_ready',
-      locale: 'es',
-      isMarketing: false,
-      variables: {
-        orderId: event.data.order_id,
-      },
-    };
+      locale: storedContact.locale,
+      storeVariables: true,
+      variables: { orderId: event.data.order_id },
+    });
   }
 
   if (event.type === 'order.cancelled') {
-    const recipient = `order-${event.data.order_id}@orders.barpraza.gal`;
-    return {
+    if (!storedContact) return null;
+    return buildIntent({
       venueId: event.venue_id,
-      customerId: null,
-      recipient,
-      recipientHash: hashRecipient(recipient, salt),
-      phoneLast3: null,
-      channel: 'email',
+      customerId: storedContact.customerId,
+      recipient: storedContact.email,
+      salt,
       template: 'order_cancelled',
-      locale: 'es',
-      isMarketing: false,
-      variables: {
-        orderId: event.data.order_id,
-        reason: event.data.reason ?? '',
-      },
-    };
+      locale: storedContact.locale,
+      storeVariables: true,
+      variables: { orderId: event.data.order_id, reason: event.data.reason ?? '' },
+    });
   }
 
-  if (event.type === 'staff.invited') {
-    return {
+  if (event.type === 'customer.export_ready') {
+    return buildIntent({
       venueId: event.venue_id,
-      customerId: null,
+      customerId: event.data.customer_id,
       recipient: event.data.email,
-      recipientHash: hashRecipient(event.data.email, salt),
-      phoneLast3: null,
-      channel: 'email',
-      template: 'staff_invited',
-      locale: 'es',
-      isMarketing: false,
-      variables: {
-        staffId: event.data.staff_id,
-        expiresAt: event.data.expires_at,
-      },
-    };
+      salt,
+      template: 'data_export',
+      locale: normalizeLocale(event.data.locale),
+      storeVariables: false,
+      variables: { exportUrl: event.data.export_url },
+    });
   }
 
   return null;
