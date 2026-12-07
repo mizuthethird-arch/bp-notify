@@ -166,7 +166,7 @@ describe('retry worker (T210)', () => {
     expect(rows).toEqual([
       { id: 'n-3x', status: 'failed', last_error: 'smtp_down' },
       { id: 'n-nocontact', status: 'failed', last_error: 'contact_missing' },
-      { id: 'n-novars', status: 'failed', last_error: 'contact_missing' },
+      { id: 'n-novars', status: 'failed', last_error: 'not_retryable' },
     ]);
 
     const [outbox] = await db.pool.query<RowDataPacket[]>(
@@ -306,6 +306,10 @@ describe('retry worker (T210)', () => {
       const [rows] = await db.pool.query<RowDataPacket[]>("SELECT last_error FROM notifications WHERE id = 'n-str'");
       expect(rows[0]?.['last_error']).toBe('string_send_error');
     });
+    const [notpl] = await db.pool.query<RowDataPacket[]>(
+      "SELECT status, last_error FROM notifications WHERE id = 'n-notpl'",
+    );
+    expect(notpl[0]).toEqual({ status: 'failed', last_error: 'template_missing' });
     await w.stop();
     await w.stop();
 

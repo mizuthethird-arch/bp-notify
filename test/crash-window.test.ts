@@ -1,0 +1,325 @@
+import { randomUUID } from 'node:crypto';
+import { createLogger, runMigrations } from '@barpraza/service-kit';
+import { startMysql, type MysqlHandle, type TestDatabase } from '@barpraza/testing';
+import type { RowDataPacket } from 'mysql2';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createNotifyService } from '../src/application/notify.service.js';
+import { createRetryWorker } from '../src/application/retry.worker.js';
+
+let mysql: MysqlHandle;
+let db: TestDatabase;
+
+beforeAll(async () => {
+  mysql = await startMysql();
+  db = await mysql.createDatabase();
+  await runMigrations(db.pool, 'migrations');
+});
+
+afterAll(async () => {
+  await db?.drop();
+  await mysql?.stop();
+});
+
+beforeEach(async () => {
+  await db.pool.query('DELETE FROM notifications');
+  await db.pool.query('DELETE FROM order_contacts');
+  await db.pool.query('DELETE FROM customer_consents');
+  await db.pool.query('DELETE FROM outbox');
+  await db.pool.query('DELETE FROM inbox');
+});
+
+describe('crash window, non-retryable, template_missing, and secrecy (D1-D4)', () => {
+  it('sets a 2-minute grace lease on insert, clears it on send, and recovers a crash-window row when due', async () => {
+    const sent: string[] = [];
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async (msg) => {
+          sent.push(msg.to);
+          return { providerId: 'grace-ok' };
+        },
+      },
+      venueId: 'venue-1',
+    });
+
+    const event = {
+      id: randomUUID(),
+      type: 'order.created' as const,
+      occurred_at: new Date().toISOString(),
+      producer: 'ordering' as const,
+      venue_id: 'venue-1',
+      data: {
+        order_id: 'ord-grace-1',
+        number: 201,
+        channel: 'pwa',
+        total_cents: 1100,
+        pickup_at: '2026-12-07T15:00:00.000Z',
+        customer_email: 'grace@example.com',
+        customer_id: null,
+        locale: 'gl' as const,
+      },
+    };
+
+    const conn = await db.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await service.prepareEvent(event, conn);
+      await conn.commit();
+    } finally {
+      conn.release();
+    }
+
+    const [inserted] = await db.pool.query<RowDataPacket[]>(
+      'SELECT status, next_retry_at, TIMESTAMPDIFF(SECOND, NOW(3), next_retry_at) AS seconds_ahead FROM notifications',
+    );
+    expect(inserted[0]?.['status']).toBe('queued');
+    expect(inserted[0]?.['next_retry_at']).not.toBeNull();
+    expect(Number(inserted[0]?.['seconds_ahead'])).toBeGreaterThanOrEqual(90);
+    expect(Number(inserted[0]?.['seconds_ahead'])).toBeLessThanOrEqual(130);
+
+    const worker = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
+
+    await worker.runTick();
+    expect(sent).toHaveLength(0);
+
+    await db.pool.query('UPDATE notifications SET next_retry_at = DATE_SUB(NOW(3), INTERVAL 1 SECOND)');
+    await worker.runTick();
+
+    expect(sent).toEqual(['grace@example.com']);
+    const [after] = await db.pool.query<RowDataPacket[]>('SELECT status, next_retry_at FROM notifications');
+    expect(after[0]?.['status']).toBe('sent');
+    expect(after[0]?.['next_retry_at']).toBeNull();
+  });
+
+  it('fails customer.export_ready and marketing without orderId on first send failure and marks crash-window export as not_retryable', async () => {
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async () => {
+          throw new Error('smtp_rejected');
+        },
+      },
+      venueId: 'venue-1',
+    });
+
+    const exportEvent = {
+      id: randomUUID(),
+      type: 'customer.export_ready' as const,
+      occurred_at: new Date().toISOString(),
+      producer: 'customers' as const,
+      venue_id: 'venue-1',
+      data: {
+        customer_id: 'cust-exp-fail',
+        email: 'exp-fail@example.com',
+        export_url: 'https://exports.barpraza.gal/secret-fail-url',
+        expires_at: '2026-12-08T12:00:00.000Z',
+        locale: 'es' as const,
+      },
+    };
+
+    const conn = await db.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const job = await service.prepareEvent(exportEvent, conn);
+      await conn.commit();
+      if (job) await service.deliverAfterCommit(job);
+    } finally {
+      conn.release();
+    }
+
+    const [expRows] = await db.pool.query<RowDataPacket[]>(
+      "SELECT status, attempts, next_retry_at, last_error FROM notifications WHERE template = 'data_export'",
+    );
+    expect(expRows).toHaveLength(1);
+    expect(expRows[0]?.['status']).toBe('failed');
+    expect(expRows[0]?.['attempts']).toBe(1);
+    expect(expRows[0]?.['next_retry_at']).toBeNull();
+    expect(expRows[0]?.['last_error']).toBe('smtp_rejected');
+
+    const conn2 = await db.pool.getConnection();
+    try {
+      await conn2.beginTransaction();
+      await service.handleEvent(
+        {
+          id: randomUUID(),
+          type: 'consent.changed',
+          occurred_at: new Date().toISOString(),
+          producer: 'customers',
+          venue_id: 'venue-1',
+          data: { customer_id: 'cust-mkt', kind: 'marketing', granted: 'true' },
+        },
+        conn2,
+      );
+      await service.sendMarketingNotification(conn2, {
+        venueId: 'venue-1',
+        customerId: 'cust-mkt',
+        recipient: 'mkt@example.com',
+        channel: 'email',
+        template: 'order_confirmed',
+        locale: 'es',
+        variables: { orderNumber: '1', pickupAt: '14:00', totalEur: '5.00' },
+      });
+      await conn2.commit();
+    } finally {
+      conn2.release();
+    }
+
+    const [mktRows] = await db.pool.query<RowDataPacket[]>(
+      "SELECT status, attempts, next_retry_at FROM notifications WHERE customer_id = 'cust-mkt'",
+    );
+    expect(mktRows[0]?.['status']).toBe('failed');
+    expect(mktRows[0]?.['attempts']).toBe(1);
+    expect(mktRows[0]?.['next_retry_at']).toBeNull();
+
+    const conn3 = await db.pool.getConnection();
+    try {
+      await conn3.beginTransaction();
+      await service.prepareEvent({ ...exportEvent, id: randomUUID() }, conn3);
+      await conn3.commit();
+    } finally {
+      conn3.release();
+    }
+
+    await db.pool.query(
+      "UPDATE notifications SET next_retry_at = DATE_SUB(NOW(3), INTERVAL 1 SECOND) WHERE status = 'queued'",
+    );
+    const worker = createRetryWorker({
+      pool: db.pool,
+      notifyService: service,
+      pollMs: 30_000,
+      contactRetentionDays: 90,
+      onError: () => undefined,
+    });
+    await worker.runTick();
+
+    const [crashExpRows] = await db.pool.query<RowDataPacket[]>(
+      "SELECT status, last_error FROM notifications WHERE last_error = 'not_retryable'",
+    );
+    expect(crashExpRows).toHaveLength(1);
+    expect(crashExpRows[0]?.['status']).toBe('failed');
+
+    const [outbox] = await db.pool.query<RowDataPacket[]>("SELECT id FROM outbox WHERE type = 'notification.failed'");
+    expect(outbox).toHaveLength(3);
+  });
+
+  it('marks row failed with template_missing and stops claiming it when template is deleted', async () => {
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: { send: async () => ({ providerId: 'ok' }) },
+      venueId: 'venue-1',
+    });
+
+    await db.pool.query(
+      "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-notpl', 'venue-1', 'notpl@example.com', null, 'es')",
+    );
+    await db.pool.query(
+      `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
+       VALUES ('n-tpl-gone', 'venue-1', null, REPEAT('t', 64), 'email', 'order_ready', 'es', 'queued', 0, DATE_SUB(NOW(3), INTERVAL 1 SECOND), ?)`,
+      [JSON.stringify({ orderId: 'ord-notpl' })],
+    );
+    await db.pool.query("DELETE FROM notification_templates WHERE `key` = 'order_ready' AND locale = 'es'");
+
+    try {
+      const worker = createRetryWorker({
+        pool: db.pool,
+        notifyService: service,
+        pollMs: 30_000,
+        contactRetentionDays: 90,
+        onError: () => undefined,
+      });
+
+      await worker.runTick();
+      const [rows] = await db.pool.query<RowDataPacket[]>(
+        "SELECT status, last_error, next_retry_at FROM notifications WHERE id = 'n-tpl-gone'",
+      );
+      expect(rows[0]).toEqual({ status: 'failed', last_error: 'template_missing', next_retry_at: null });
+
+      const [outbox] = await db.pool.query<RowDataPacket[]>(
+        "SELECT type FROM outbox WHERE type = 'notification.failed'",
+      );
+      expect(outbox).toHaveLength(1);
+
+      await worker.runTick();
+      const [outboxAfter] = await db.pool.query<RowDataPacket[]>(
+        "SELECT type FROM outbox WHERE type = 'notification.failed'",
+      );
+      expect(outboxAfter).toHaveLength(1);
+    } finally {
+      await db.pool.query(
+        "INSERT INTO notification_templates (`key`, channel, locale, subject, body) VALUES ('order_ready', 'email', 'es', 'Tu pedido está listo para recoger', '<p>Tu pedido {{orderId}} ya está listo en Bar Praza.</p>')",
+      );
+    }
+  });
+
+  it('never leaks export_url to logger, notifications table, or notification.failed outbox on success or failure', async () => {
+    const logLines: string[] = [];
+    const baseLogger = createLogger('info');
+    const spyLogger = {
+      ...baseLogger,
+      info: vi.fn((...args: unknown[]) => logLines.push(JSON.stringify(args))),
+      warn: vi.fn((...args: unknown[]) => logLines.push(JSON.stringify(args))),
+      error: vi.fn((...args: unknown[]) => logLines.push(JSON.stringify(args))),
+      debug: vi.fn((...args: unknown[]) => logLines.push(JSON.stringify(args))),
+    } as unknown as ReturnType<typeof createLogger>;
+
+    let failSend = false;
+    const service = createNotifyService({
+      pool: db.pool,
+      mailSender: {
+        send: async () => {
+          if (failSend) throw new Error('mail_down');
+          return { providerId: 'ok-sec' };
+        },
+      },
+      venueId: 'venue-1',
+    });
+
+    const secretUrl = 'https://exports.barpraza.gal/top-secret-export-999';
+    const makeExportEvent = () => ({
+      id: randomUUID(),
+      type: 'customer.export_ready' as const,
+      occurred_at: new Date().toISOString(),
+      producer: 'customers' as const,
+      venue_id: 'venue-1',
+      data: {
+        customer_id: 'cust-sec',
+        email: 'sec@example.com',
+        export_url: secretUrl,
+        expires_at: '2026-12-08T12:00:00.000Z',
+        locale: 'gl' as const,
+      },
+    });
+
+    const runOne = async () => {
+      const conn = await db.pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        const job = await service.prepareEvent(makeExportEvent(), conn);
+        await conn.commit();
+        if (job) await service.deliverAfterCommit(job);
+      } catch (error) {
+        spyLogger.error({ err: error instanceof Error ? error.message : String(error) }, 'delivery failed');
+      } finally {
+        conn.release();
+      }
+    };
+
+    await runOne();
+    failSend = true;
+    await runOne();
+
+    const [nRows] = await db.pool.query<RowDataPacket[]>('SELECT * FROM notifications');
+    const [oRows] = await db.pool.query<RowDataPacket[]>("SELECT * FROM outbox WHERE type = 'notification.failed'");
+    expect(nRows).toHaveLength(2);
+    expect(oRows).toHaveLength(1);
+    expect(logLines.join(' ')).not.toContain(secretUrl);
+    expect(JSON.stringify(nRows)).not.toContain(secretUrl);
+    expect(JSON.stringify(oRows)).not.toContain(secretUrl);
+  });
+});

@@ -23,24 +23,28 @@ export function createRetryWorker(options: RetryWorkerOptions) {
   let timer: ReturnType<typeof setInterval> | undefined;
   let running = false;
 
+  async function failRow(row: DueNotificationRow, reason: string): Promise<null> {
+    await withTransaction(options.pool, async (tx) => {
+      const outbox = createOutbox({ producer: 'notify', venueId: options.venueId ?? row.venueId });
+      await markNotificationFailed(tx, row.id, row.attempts + 1, reason);
+      await outbox.enqueue(tx, 'notification.failed', {
+        notification_id: row.id,
+        channel: row.channel,
+        error: reason,
+      });
+    });
+    return null;
+  }
+
   async function buildJob(row: DueNotificationRow): Promise<DeliveryInput | null> {
     const vars = row.variables;
-    const contact = vars?.orderId ? await findOrderContact(options.pool, vars.orderId) : null;
-    if (!contact || !vars) {
-      await withTransaction(options.pool, async (tx) => {
-        const outbox = createOutbox({ producer: 'notify', venueId: options.venueId ?? row.venueId });
-        await markNotificationFailed(tx, row.id, row.attempts + 1, 'contact_missing');
-        await outbox.enqueue(tx, 'notification.failed', {
-          notification_id: row.id,
-          channel: row.channel,
-          error: 'contact_missing',
-        });
-      });
-      return null;
-    }
+    if (!vars?.orderId) return failRow(row, 'not_retryable');
+
+    const contact = await findOrderContact(options.pool, vars.orderId);
+    if (!contact) return failRow(row, 'contact_missing');
 
     const template = await findTemplate(options.pool, row.template, row.channel, row.locale);
-    if (!template) return null;
+    if (!template) return failRow(row, 'template_missing');
 
     const rendered = renderTemplate(template, vars);
     return {
@@ -48,6 +52,7 @@ export function createRetryWorker(options: RetryWorkerOptions) {
       venueId: row.venueId,
       channel: row.channel,
       recipient: contact.email,
+      retryable: true,
       message: {
         to: contact.email,
         subject: rendered.subject,
