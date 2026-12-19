@@ -71,7 +71,10 @@ describe('subscribeSchema', () => {
     ['a missing subscription', { kind: 'staff' }],
     ['keys without auth', { kind: 'staff', subscription: { endpoint: subscription.endpoint, keys: { p256dh: 'x' } } }],
     ['an unknown locale', { kind: 'staff', subscription, locale: 'fr' }],
-    ['a huge endpoint', { kind: 'staff', subscription: { endpoint: `https://fcm.googleapis.com/${'a'.repeat(3000)}`, keys } }],
+    [
+      'a huge endpoint',
+      { kind: 'staff', subscription: { endpoint: `https://fcm.googleapis.com/${'a'.repeat(3000)}`, keys } },
+    ],
   ])('refuses %s', (_name, body) => {
     expect(subscribeSchema.safeParse(body).success).toBe(false);
   });

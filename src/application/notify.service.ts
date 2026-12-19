@@ -10,6 +10,7 @@ import {
 } from '../domain/events.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../domain/retry.js';
 import { renderTemplate } from '../domain/templates.js';
+import { deletePushByCustomer, saveOrderTracking } from '../infrastructure/push.repository.js';
 import { deleteConsentsByCustomer, upsertConsent } from '../infrastructure/consents.repository.js';
 import {
   deleteOrderContactsByCustomer,
@@ -169,8 +170,20 @@ export function createNotifyService(deps: NotifyServiceDeps) {
         await deleteNotificationsByCustomer(tx, event.data.customer_id);
         await deleteConsentsByCustomer(tx, event.data.customer_id);
         await deleteOrderContactsByCustomer(tx, event.data.customer_id);
+        await deletePushByCustomer(tx, event.data.customer_id);
       }
       return null;
+    }
+
+    if (event.type === 'order.created') {
+      await saveOrderTracking(tx, {
+        orderId: event.data.order_id,
+        venueId: event.venue_id,
+        orderNumber: event.data.number,
+        customerId: event.data.customer_id ?? null,
+        trackingTokenHash: event.data.tracking_token_hash ?? null,
+        pickupAt: new Date(event.data.pickup_at),
+      });
     }
 
     const storedContact = await resolveOrderContact(tx, event);

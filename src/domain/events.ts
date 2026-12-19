@@ -45,8 +45,9 @@ export function extractPhoneLast3(channel: NotificationChannel, recipient: strin
   return digits.length >= 3 ? digits.slice(-3) : null;
 }
 
-/** Parses the consent.changed granted string into a boolean. */
-export function isConsentGranted(granted: string): boolean {
+/** Reads the consent.changed granted value, a boolean or an older text such as "granted". */
+export function isConsentGranted(granted: string | boolean): boolean {
+  if (typeof granted === 'boolean') return granted;
   const normalized = granted.trim().toLowerCase();
   return normalized === 'true' || normalized === 'granted' || normalized === '1';
 }

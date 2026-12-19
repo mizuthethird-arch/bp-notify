@@ -49,7 +49,12 @@ const created = (orderId: string, extra: Record<string, unknown> = {}) =>
   });
 
 const ready = (orderId: string) =>
-  envelope('order.status_changed', 'ordering', { order_id: orderId, from: 'preparing', to: 'ready', actor_kind: 'staff' });
+  envelope('order.status_changed', 'ordering', {
+    order_id: orderId,
+    from: 'preparing',
+    to: 'ready',
+    actor_kind: 'staff',
+  });
 
 async function count(table: string): Promise<number> {
   const [rows] = await db.pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS n FROM ${table}`);
@@ -110,7 +115,14 @@ describe('web push from order events', () => {
   it('does not push for other status changes', async () => {
     await publish(created('ord-2'));
     await vi.waitFor(async () => expect(await count('order_tracking')).toBe(1));
-    await publish(envelope('order.status_changed', 'ordering', { order_id: 'ord-2', from: 'new', to: 'preparing', actor_kind: 'staff' }));
+    await publish(
+      envelope('order.status_changed', 'ordering', {
+        order_id: 'ord-2',
+        from: 'new',
+        to: 'preparing',
+        actor_kind: 'staff',
+      }),
+    );
     await publish(envelope('order.cancelled', 'ordering', { order_id: 'ord-2', reason: 'x', cancelled_by: 'staff' }));
     await vi.waitFor(async () => expect(await count('inbox')).toBeGreaterThanOrEqual(3));
     expect(sender.send).not.toHaveBeenCalled();
@@ -124,7 +136,14 @@ describe('web push from order events', () => {
        VALUES (UUID(), 'venue-1', 'customer', 'cus-1', 'es', 'https://fcm.googleapis.com/y', SHA2('https://fcm.googleapis.com/y', 256), 'p', 'a', NULL),
               (UUID(), 'venue-1', 'guest', 'ord-3', 'es', 'https://fcm.googleapis.com/z', SHA2('https://fcm.googleapis.com/z', 256), 'p', 'a', NULL)`,
     );
-    await publish(envelope('customer.erasure_requested', 'customers', { customer_id: 'cus-1' }));
+    await publish(
+      envelope('customer.erasure_requested', 'customers', {
+        customer_id: 'cus-1',
+        request_id: 'req-1',
+        due_at: new Date().toISOString(),
+        order_ids: ['ord-3'],
+      }),
+    );
     await vi.waitFor(async () => {
       expect(await count('push_subscriptions')).toBe(0);
       expect(await count('order_tracking')).toBe(0);

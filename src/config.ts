@@ -7,6 +7,22 @@ export function loadNotifyConfig(source: EnvSource = process.env) {
     {
       VENUE_ID: z.string().min(1).default('11111111-1111-1111-1111-111111111111'),
       PROVIDER_MAIL: z.enum(['mock', 'real']).default('mock'),
+      PROVIDER_WEBPUSH: z.enum(['mock', 'real']).default('mock'),
+      VAPID_PUBLIC_KEY_FILE: z.string().min(1).default('/run/secrets/vapid_public_key'),
+      VAPID_PRIVATE_KEY_FILE: z.string().min(1).default('/run/secrets/vapid_private_key'),
+      VAPID_SUBJECT: z.string().min(1).default('mailto:no-reply@barpraza.gal'),
+      PUSH_ALLOWED_ORIGINS: z
+        .string()
+        .optional()
+        .transform((value) => (value ? value.split(',').map((origin) => origin.trim()) : undefined)),
+      JWKS_URL: z.url(),
+      JWT_ISSUER: z.string().min(1),
+      STAFF_COOKIE: z.string().min(1).default('__Host-bp_s_at'),
+      CUSTOMER_COOKIE: z.string().min(1).default('__Host-bp_c_at'),
+      CSRF_ALLOWED_ORIGINS: z
+        .string()
+        .min(1)
+        .transform((value) => value.split(',').map((origin) => origin.trim())),
       MAIL_SMTP_HOST: z.string().min(1).default('mailpit'),
       MAIL_SMTP_PORT: z.coerce.number().int().positive().default(1025),
       MAIL_FROM: z.string().min(1).default('no-reply@barpraza.gal'),

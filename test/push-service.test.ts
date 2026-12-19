@@ -134,8 +134,14 @@ describe('subscribe', () => {
   });
 
   it('keeps one row when the same device subscribes twice and returns the same id', async () => {
-    const first = await service().subscribe({ kind: 'customer', locale: 'es', subscription: subscription(1) }, { customerId: 'cus-1' });
-    const second = await service().subscribe({ kind: 'customer', locale: 'gl', subscription: subscription(1) }, { customerId: 'cus-1' });
+    const first = await service().subscribe(
+      { kind: 'customer', locale: 'es', subscription: subscription(1) },
+      { customerId: 'cus-1' },
+    );
+    const second = await service().subscribe(
+      { kind: 'customer', locale: 'gl', subscription: subscription(1) },
+      { customerId: 'cus-1' },
+    );
     expect(second.id).toBe(first.id);
     expect(await count('push_subscriptions')).toBe(1);
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT locale, expires_at FROM push_subscriptions');
@@ -143,7 +149,10 @@ describe('subscribe', () => {
   });
 
   it('stores customer and staff devices without expiry, scoped to the signed-in person', async () => {
-    await service().subscribe({ kind: 'customer', locale: 'es', subscription: subscription(1) }, { customerId: 'cus-1' });
+    await service().subscribe(
+      { kind: 'customer', locale: 'es', subscription: subscription(1) },
+      { customerId: 'cus-1' },
+    );
     await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(2) }, { staffId: 'staff-1' });
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT kind, scope FROM push_subscriptions ORDER BY kind');
     expect(rows).toEqual([
@@ -164,7 +173,10 @@ describe('subscribe', () => {
 
 describe('unsubscribe', () => {
   it('deletes a subscription and answers not_found the second time', async () => {
-    const created = await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(1) }, { staffId: 's' });
+    const created = await service().subscribe(
+      { kind: 'staff', locale: 'es', subscription: subscription(1) },
+      { staffId: 's' },
+    );
     await service().unsubscribe(created.id);
     expect(await count('push_subscriptions')).toBe(0);
     await expect(service().unsubscribe(created.id)).rejects.toMatchObject({ code: 'not_found' });
@@ -178,8 +190,14 @@ describe('notifyReady', () => {
       { kind: 'guest', order_id: 'ord-1', tracking_token: token, locale: 'es', subscription: subscription(1) },
       {},
     );
-    await service().subscribe({ kind: 'customer', locale: 'gl', subscription: subscription(2) }, { customerId: 'cus-1' });
-    await service().subscribe({ kind: 'customer', locale: 'es', subscription: subscription(3) }, { customerId: 'cus-other' });
+    await service().subscribe(
+      { kind: 'customer', locale: 'gl', subscription: subscription(2) },
+      { customerId: 'cus-1' },
+    );
+    await service().subscribe(
+      { kind: 'customer', locale: 'es', subscription: subscription(3) },
+      { customerId: 'cus-other' },
+    );
     await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(4) }, { staffId: 'staff-1' });
     return guest;
   }
@@ -240,5 +258,27 @@ describe('purge', () => {
     await db.pool.query("UPDATE order_tracking SET created_at = '2020-01-01'");
     await service().purge(90);
     expect(await count('order_tracking')).toBe(0);
+  });
+});
+
+describe('retry worker', () => {
+  it('purges expired push subscriptions on every tick', async () => {
+    const { createRetryWorker } = await import('../src/application/retry.worker.js');
+    await track('ord-1');
+    await service().subscribe(
+      { kind: 'guest', order_id: 'ord-1', tracking_token: token, locale: 'es', subscription: subscription(1) },
+      {},
+    );
+    now = new Date('2026-12-09T00:00:00.000Z');
+    const worker = createRetryWorker({
+      pool: db.pool,
+      notifyService: { prepareEvent: vi.fn(), deliverAfterCommit: vi.fn() },
+      pollMs: 1000,
+      contactRetentionDays: 90,
+      pushService: service(),
+      onError: vi.fn(),
+    });
+    await worker.runTick();
+    expect(await count('push_subscriptions')).toBe(0);
   });
 });
