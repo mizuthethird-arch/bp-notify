@@ -74,7 +74,19 @@ describe('runtime image', () => {
   it('upgrades the Debian packages that Trivy flags', () => {
     const runtime = readFileSync('Dockerfile', 'utf8').split('AS runtime')[1] ?? '';
     const upgraded = runtime.match(/--only-upgrade ([^&]+)&&/)?.[1] ?? '';
-    for (const name of ['bsdutils', 'libblkid1', 'libc-bin', 'libc6', 'libmount1', 'libsmartcols1', 'libuuid1', 'login', 'mount', 'passwd', 'util-linux']) {
+    for (const name of [
+      'bsdutils',
+      'libblkid1',
+      'libc-bin',
+      'libc6',
+      'libmount1',
+      'libsmartcols1',
+      'libuuid1',
+      'login',
+      'mount',
+      'passwd',
+      'util-linux',
+    ]) {
       expect(upgraded).toMatch(new RegExp(`\\b${name}\\b`));
     }
   });
