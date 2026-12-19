@@ -1,5 +1,5 @@
 import { createBroker, createLogger, createPool, createRelay, listenForShutdown } from '@barpraza/service-kit';
-import { createSmtpMailSender } from './adapters/providers/smtp-mail.js';
+import { createMailSender } from './adapters/providers/mail-provider.js';
 import { buildApp } from './app.js';
 import { createNotifyService } from './application/notify.service.js';
 import { createRetryWorker } from './application/retry.worker.js';
@@ -10,11 +10,7 @@ const config = loadNotifyConfig();
 const logger = createLogger(config.LOG_LEVEL);
 const pool = createPool(config);
 const broker = createBroker(config.RABBITMQ_URL);
-const mailSender = createSmtpMailSender({
-  host: config.MAIL_SMTP_HOST,
-  port: config.MAIL_SMTP_PORT,
-  from: config.MAIL_FROM,
-});
+const mailSender = createMailSender(config);
 
 const notifyService = createNotifyService({
   pool,

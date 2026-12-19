@@ -27,6 +27,10 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
 | `RETRY_POLL_MS`          | `30000`                                | Retry worker poll interval (ms)              |
 | `CONTACT_RETENTION_DAYS` | `90`                                   | Days before `order_contacts` rows are purged |
 
+## Mail port
+
+`MailSender` (`src/ports/mail.ts`) is the only way the service sends email. `createMailSender` picks the adapter from `PROVIDER_MAIL`: `mock` sends to Mailpit, `real` sends to `MAIL_SMTP_HOST` and fails to start while that host is still `mailpit`. `test/mail-contract.ts` holds the cases every adapter must pass; pass a new target to `describeMailContract` to run them against a provider sandbox.
+
 ## Run the Tests
 
 ```sh
@@ -37,4 +41,4 @@ sh scripts/docker-test.sh "pnpm coverage"
 
 - Staff invitation emails (`staff.invited`) remain in `bp-identity` until **T240**.
 - Web Push (`vapid-key`, subscriptions) is planned for **T212**; staff alert rules for **T214**.
-- Real production mail provider switch is planned for **T211**.
+- The real mail relay is chosen later; `PROVIDER_MAIL=real` already sends through `MAIL_SMTP_HOST` and refuses the Mailpit default.
