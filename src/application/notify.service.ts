@@ -8,6 +8,7 @@ import {
   type NotificationChannel,
   type NotificationIntent,
 } from '../domain/events.js';
+import { safeSendError } from '../domain/error-meta.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../domain/retry.js';
 import { renderTemplate } from '../domain/templates.js';
 import { setOrderStatus } from '../infrastructure/alerts.repository.js';
@@ -89,7 +90,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
       const result = await deps.mailSender.send(input.message);
       providerId = result.providerId;
     } catch (error) {
-      sendError = error instanceof Error ? error.message : String(error);
+      sendError = safeSendError(error);
     }
 
     return withTransaction(deps.pool, async (tx) => {

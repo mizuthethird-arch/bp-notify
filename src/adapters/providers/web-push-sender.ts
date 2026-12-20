@@ -25,6 +25,7 @@ export function createWebPushSender(config: WebPushConfig): PushSender {
           method: 'POST',
           headers: request.headers as Record<string, string>,
           body: new Uint8Array(request.body as Buffer),
+          redirect: 'error',
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         status = response.status;
