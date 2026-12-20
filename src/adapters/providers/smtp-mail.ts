@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createConnection, type Socket } from 'node:net';
 import type { MailMessage, MailSender, MailSendResult } from '../../ports/mail.js';
 
@@ -65,7 +66,7 @@ export function createSmtpMailSender(config: SmtpMailConfig): MailSender {
         await sendCommand(socket, `RCPT TO:<${sanitizeAddress(message.to)}>`, 250);
         await sendCommand(socket, 'DATA', 354);
 
-        const boundary = `bp-${Date.now().toString(36)}`;
+        const boundary = `bp-${randomBytes(16).toString('hex')}`;
         const raw = [
           `From: ${sanitizeAddress(config.from)}`,
           `To: ${sanitizeAddress(message.to)}`,

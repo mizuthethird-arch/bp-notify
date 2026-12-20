@@ -50,8 +50,7 @@ const alertService = createAlertService({ pool, venueId: config.VENUE_ID });
 const relay = createRelay({
   pool,
   broker,
-  onError: (error) =>
-    logger.error({ err: error instanceof Error ? error.message : String(error) }, 'outbox relay failed'),
+  onError: (error) => logger.error(safeErrorMeta(error), 'outbox relay failed'),
 });
 relay.start();
 
@@ -63,8 +62,7 @@ const retryWorker = createRetryWorker({
   pushService,
   alertService,
   venueId: config.VENUE_ID,
-  onError: (error) =>
-    logger.error({ err: error instanceof Error ? error.message : String(error) }, 'retry worker failed'),
+  onError: (error) => logger.error(safeErrorMeta(error), 'retry worker failed'),
 });
 retryWorker.start();
 

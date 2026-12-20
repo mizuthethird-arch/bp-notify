@@ -52,11 +52,16 @@ export function isConsentGranted(granted: string | boolean): boolean {
   return normalized === 'true' || normalized === 'granted' || normalized === '1';
 }
 
+/** True for one plain address: no spaces, commas, angle brackets or line breaks, and a domain with a dot. */
+export function isDeliverableEmail(email: string): boolean {
+  return email.length <= 254 && /^[^\s@,<>;"]+@[^\s@,<>;"]+\.[^\s@,<>;"]+$/.test(email);
+}
+
 /** Extracts order contact details from order.created when customer_email is present. */
 export function extractOrderContact(event: EventEnvelope): StoredOrderContact | null {
   if (event.type !== 'order.created') return null;
   const email = event.data.customer_email?.trim();
-  if (!email) return null;
+  if (!email || !isDeliverableEmail(email)) return null;
   return {
     orderId: event.data.order_id,
     venueId: event.venue_id,
