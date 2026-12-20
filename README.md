@@ -12,6 +12,7 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
   - `customer.erasure_requested` (deletes `notifications`, `customer_consents`, and `order_contacts` for the customer)
   - `customer.export_ready` (sends `data_export` without storing or logging `export_url`)
 - **Produced (outbox)**:
+  - `alert.raised` (a late order: still `new` after the `order.late` rule threshold, once per order; carries the roles that see it and no contact data)
   - `notification.failed` (order mails are sent by the retry worker and retry 3 times at 1, 5, and 30 minutes; `data_export` is sent post-commit with a 2-minute grace lease and a narrow send-before-commit window, failing immediately on error)
 
 ## Environment Variables
@@ -31,6 +32,10 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
 
 `MailSender` (`src/ports/mail.ts`) is the only way the service sends email. `createMailSender` picks the adapter from `PROVIDER_MAIL`: `mock` sends to Mailpit, `real` sends to `MAIL_SMTP_HOST` and fails to start while that host is still `mailpit`. `test/mail-contract.ts` holds the cases every adapter must pass; pass a new target to `describeMailContract` to run them against a provider sandbox.
 
+## Alert rules
+
+`GET /api/v1/alert-rules` (needs `settings.manage`) returns the rules of the venue and creates the defaults on first read: `order.created` sound, `order.late` sound after 10 minutes, `stock.low` push (off). Notify keeps the status of each order in `order_tracking`; the retry worker tick raises one `alert.raised` for each order that is still `new` past the threshold. An order that moved on, was cancelled or collected, or was already alerted raises nothing. Editing the rules comes with **T238**.
+
 ## Run the Tests
 
 ```sh
@@ -40,5 +45,5 @@ sh scripts/docker-test.sh "pnpm coverage"
 ## Open Points
 
 - Staff invitation emails (`staff.invited`) remain in `bp-identity` until **T240**.
-- Web Push (`vapid-key`, subscriptions) is planned for **T212**; staff alert rules for **T214**.
+- Editing alert rules and push for low stock come with **T238**.
 - The real mail relay is chosen later; `PROVIDER_MAIL=real` already sends through `MAIL_SMTP_HOST` and refuses the Mailpit default.

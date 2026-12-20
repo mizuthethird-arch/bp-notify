@@ -12,6 +12,7 @@ import {
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { createAlertService } from '../src/application/alerts.service.js';
 import { createPushService } from '../src/application/push.service.js';
 import { defaultAllowedOrigins } from '../src/domain/push.js';
 import { saveOrderTracking } from '../src/infrastructure/push.repository.js';
@@ -49,12 +50,14 @@ beforeAll(async () => {
     venueId: 'venue-1',
     allowedOrigins: defaultAllowedOrigins('real'),
   });
-  app = buildApp('bp-notify', db.pool, createLogger('silent'), broker, {
-    service,
-    auth,
-    vapidPublicKey: 'BPublicKey',
-    allowedOrigins: [ORIGIN],
-  });
+  app = buildApp(
+    'bp-notify',
+    db.pool,
+    createLogger('silent'),
+    broker,
+    { service, auth, vapidPublicKey: 'BPublicKey', allowedOrigins: [ORIGIN] },
+    { service: createAlertService({ pool: db.pool, venueId: 'venue-1' }), auth },
+  );
 });
 
 afterAll(async () => {

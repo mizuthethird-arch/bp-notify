@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { createMailSender } from './adapters/providers/mail-provider.js';
 import { createWebPushSender } from './adapters/providers/web-push-sender.js';
 import { buildApp } from './app.js';
+import { createAlertService } from './application/alerts.service.js';
 import { createNotifyService } from './application/notify.service.js';
 import { createPushService } from './application/push.service.js';
 import { createRetryWorker } from './application/retry.worker.js';
@@ -44,6 +45,8 @@ const notifyService = createNotifyService({
   recipientSalt: config.RECIPIENT_HASH_SALT,
 });
 
+const alertService = createAlertService({ pool, venueId: config.VENUE_ID });
+
 const relay = createRelay({
   pool,
   broker,
@@ -58,6 +61,7 @@ const retryWorker = createRetryWorker({
   pollMs: config.RETRY_POLL_MS,
   contactRetentionDays: config.CONTACT_RETENTION_DAYS,
   pushService,
+  alertService,
   venueId: config.VENUE_ID,
   onError: (error) =>
     logger.error({ err: error instanceof Error ? error.message : String(error) }, 'retry worker failed'),
@@ -81,12 +85,19 @@ const auth = createAuth({
   customerCookie: config.CUSTOMER_COOKIE,
 });
 
-const server = buildApp(config.SERVICE_NAME, pool, logger, broker, {
-  service: pushService,
-  auth,
-  vapidPublicKey,
-  allowedOrigins: config.CSRF_ALLOWED_ORIGINS,
-}).listen(config.PORT, () => {
+const server = buildApp(
+  config.SERVICE_NAME,
+  pool,
+  logger,
+  broker,
+  {
+    service: pushService,
+    auth,
+    vapidPublicKey,
+    allowedOrigins: config.CSRF_ALLOWED_ORIGINS,
+  },
+  { service: alertService, auth },
+).listen(config.PORT, () => {
   logger.info({ port: config.PORT }, 'listening');
 });
 

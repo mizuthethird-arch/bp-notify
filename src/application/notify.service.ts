@@ -10,6 +10,7 @@ import {
 } from '../domain/events.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../domain/retry.js';
 import { renderTemplate } from '../domain/templates.js';
+import { setOrderStatus } from '../infrastructure/alerts.repository.js';
 import { deletePushByCustomer, saveOrderTracking } from '../infrastructure/push.repository.js';
 import { deleteConsentsByCustomer, upsertConsent } from '../infrastructure/consents.repository.js';
 import {
@@ -157,6 +158,12 @@ export function createNotifyService(deps: NotifyServiceDeps) {
     return null;
   }
 
+  async function trackOrderStatus(tx: PoolConnection, event: EventEnvelope): Promise<void> {
+    if (event.type === 'order.status_changed') await setOrderStatus(tx, event.data.order_id, event.data.to);
+    if (event.type === 'order.cancelled') await setOrderStatus(tx, event.data.order_id, 'cancelled');
+    if (event.type === 'order.collected') await setOrderStatus(tx, event.data.order_id, 'collected');
+  }
+
   async function prepareEvent(event: EventEnvelope, tx: PoolConnection): Promise<DeliveryInput | null> {
     if (event.type === 'consent.changed') {
       if (event.data.customer_id) {
@@ -185,6 +192,8 @@ export function createNotifyService(deps: NotifyServiceDeps) {
         pickupAt: new Date(event.data.pickup_at),
       });
     }
+
+    await trackOrderStatus(tx, event);
 
     const storedContact = await resolveOrderContact(tx, event);
     const intent = eventToNotificationIntent(event, salt, storedContact);
