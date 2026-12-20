@@ -8,6 +8,7 @@ import {
 } from '../infrastructure/notifications.repository.js';
 import { findTemplate } from '../infrastructure/templates.repository.js';
 import type { DeliveryInput, createNotifyService } from './notify.service.js';
+import type { createAlertService } from './alerts.service.js';
 import type { PushService } from './push.service.js';
 
 export interface RetryWorkerOptions {
@@ -16,11 +17,12 @@ export interface RetryWorkerOptions {
   pollMs: number;
   contactRetentionDays: number;
   pushService?: Pick<PushService, 'purge'>;
+  alertService?: Pick<ReturnType<typeof createAlertService>, 'raiseLateOrders'>;
   venueId?: string;
   onError: (error: unknown) => void;
 }
 
-/** Polls queued notifications whose retry time is due and purges expired order contacts and push data. */
+/** Polls queued notifications whose retry time is due, raises late order alerts and purges expired order contacts and push data. */
 export function createRetryWorker(options: RetryWorkerOptions) {
   let timer: ReturnType<typeof setInterval> | undefined;
   let running = false;
@@ -67,6 +69,7 @@ export function createRetryWorker(options: RetryWorkerOptions) {
   async function runTick(): Promise<void> {
     await purgeOldOrderContacts(options.pool, options.contactRetentionDays);
     await options.pushService?.purge(options.contactRetentionDays);
+    await options.alertService?.raiseLateOrders();
     const dueRows = await withTransaction(options.pool, (tx) => claimDueNotifications(tx, 20));
     for (const row of dueRows) {
       const job = await buildJob(row);
