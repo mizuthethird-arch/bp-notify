@@ -74,7 +74,7 @@ export function readyPayload(input: { locale: Locale; orderNumber: number; order
     title: 'Bar Praza',
     body: READY_TEXT[input.locale](input.orderNumber),
     tag: `order-${input.orderId}`,
-    url: `/pedido/${input.orderId}`,
+    url: `/pedido?id=${input.orderId}`,
   });
 }
 

@@ -86,7 +86,7 @@ describe('readyPayload and guestExpiresAt', () => {
       title: 'Bar Praza',
       body: 'Tu pedido #45 está listo',
       tag: 'order-ord-1',
-      url: '/pedido/ord-1',
+      url: '/pedido?id=ord-1',
     });
     expect(JSON.parse(readyPayload({ locale: 'gl', orderNumber: 7, orderId: 'ord-2' })).body).toBe(
       'O teu pedido #7 está listo',
