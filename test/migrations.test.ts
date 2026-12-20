@@ -27,7 +27,7 @@ async function schema(): Promise<string[]> {
 }
 
 describe('migrations', () => {
-  it('creates the outbox, inbox, idempotency_keys, notifications, notification_templates, customer_consents and order_contacts tables', async () => {
+  it('creates the outbox, inbox, idempotency_keys, notifications, notification_templates, customer_consents, order_contacts, order_tracking and push_subscriptions tables', async () => {
     await runMigrations(db.pool, 'migrations');
     const [tables] = await db.pool.query<RowDataPacket[]>('SHOW TABLES');
     const names = tables.map((row) => String(Object.values(row)[0]));
@@ -40,6 +40,8 @@ describe('migrations', () => {
         'notification_templates',
         'customer_consents',
         'order_contacts',
+        'order_tracking',
+        'push_subscriptions',
       ]),
     );
     const [tpls] = await db.pool.query<RowDataPacket[]>(
@@ -64,7 +66,7 @@ describe('migrations', () => {
 
   it('gives the same schema after up, down and up', async () => {
     const first = await schema();
-    await migrateDown(db.pool, 8, 'migrations');
+    await migrateDown(db.pool, 9, 'migrations');
     expect(await schema()).toEqual([]);
     await runMigrations(db.pool, 'migrations');
     expect(await schema()).toEqual(first);

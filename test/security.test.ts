@@ -39,6 +39,8 @@ describe('notify security & privacy', () => {
     expect(isConsentGranted('true')).toBe(true);
     expect(isConsentGranted('granted')).toBe(true);
     expect(isConsentGranted('false')).toBe(false);
+    expect(isConsentGranted(true)).toBe(true);
+    expect(isConsentGranted(false)).toBe(false);
   });
 
   it('honours consent.changed for marketing and deletes rows on customer.erasure_requested', async () => {
