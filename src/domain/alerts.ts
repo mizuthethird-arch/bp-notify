@@ -12,6 +12,9 @@ export interface AlertRule {
 
 export type DefaultAlertRule = Omit<AlertRule, 'id'>;
 
+/** The owner hears about ratings of this many stars or fewer. */
+export const LOW_RATING = 2;
+
 const ALL_ROLES = ['owner', 'floor', 'kitchen'];
 
 /** The rules every venue starts with. Low stock stays off until the owner turns it on. */

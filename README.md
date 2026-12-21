@@ -11,6 +11,7 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
   - `consent.changed` (updates `customer_consents`)
   - `customer.erasure_requested` (deletes `notifications`, `customer_consents`, and `order_contacts` for the customer)
   - `customer.export_ready` (sends `data_export` without storing or logging `export_url`)
+  - `feedback.received` (raises `alert.raised` of kind `low_rating` for the owner when the rating is 2 or less)
 - **Produced (outbox)**:
   - `alert.raised` (a late order: still `new` after the `order.late` rule threshold, once per order; carries the roles that see it and no contact data)
   - `notification.failed` (order mails are sent by the retry worker and retry 3 times at 1, 5, and 30 minutes; `data_export` is sent post-commit with a 2-minute grace lease and a narrow send-before-commit window, failing immediately on error)

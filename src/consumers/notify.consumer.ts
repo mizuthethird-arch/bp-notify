@@ -6,7 +6,13 @@ import { safeErrorMeta } from '../domain/error-meta.js';
 import type { MailSender } from '../ports/mail.js';
 
 export const NOTIFY_QUEUE = 'notify.events';
-export const NOTIFY_BINDINGS = ['order.*', 'consent.changed', 'customer.erasure_requested', 'customer.export_ready'];
+export const NOTIFY_BINDINGS = [
+  'order.*',
+  'consent.changed',
+  'customer.erasure_requested',
+  'customer.export_ready',
+  'feedback.received',
+];
 
 export interface NotifyConsumerOptions {
   broker: Broker;
