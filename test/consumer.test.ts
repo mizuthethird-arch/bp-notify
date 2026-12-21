@@ -105,6 +105,29 @@ describe('notify.events consumer', () => {
     });
   });
 
+  it('creates one notifications row for order.created with a promotion', async () => {
+    const event = envelope('order.created', 'ordering', {
+      order_id: 'ord-promo',
+      number: 102,
+      channel: 'pwa',
+      total_cents: 1050,
+      pickup_at: '2026-12-07T14:00:00.000Z',
+      customer_email: 'ana@barpraza.gal',
+      customer_id: 'cust-1',
+      locale: 'gl',
+      promotion_id: 'promo-1',
+      discount_cents: 200,
+    });
+
+    await publishEvent(event);
+
+    await vi.waitFor(async () => {
+      const rows = await notificationRows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.['template']).toBe('order_confirmed');
+    });
+  });
+
   it('creates one notifications row for order.status_changed to ready using stored contact', async () => {
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-2', 'venue-1', 'ready@barpraza.gal', null, 'gl')",
