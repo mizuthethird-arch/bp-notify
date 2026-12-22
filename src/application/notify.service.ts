@@ -8,6 +8,7 @@ import {
   type NotificationChannel,
   type NotificationIntent,
 } from '../domain/events.js';
+import { LOW_RATING } from '../domain/alerts.js';
 import { safeSendError } from '../domain/error-meta.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../domain/retry.js';
 import { renderTemplate } from '../domain/templates.js';
@@ -169,6 +170,19 @@ export function createNotifyService(deps: NotifyServiceDeps) {
     if (event.type === 'consent.changed') {
       if (event.data.customer_id) {
         await upsertConsent(tx, event.data.customer_id, event.data.kind, isConsentGranted(event.data.granted));
+      }
+      return null;
+    }
+
+    if (event.type === 'feedback.received') {
+      if (event.data.rating <= LOW_RATING) {
+        await outbox.enqueue(tx, 'alert.raised', {
+          kind: 'low_rating',
+          roles: ['owner'],
+          order_id: event.data.order_id,
+          number: event.data.number,
+          rating: event.data.rating,
+        });
       }
       return null;
     }
