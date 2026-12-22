@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createBroker, createLogger, runMigrations, type Broker } from '@barpraza/service-kit';
-import { startMysql, startRabbit, type MysqlHandle, type RabbitHandle, type TestDatabase } from '@barpraza/testing';
+import { startMysql, type MysqlHandle, type RabbitHandle, type TestDatabase } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPushService } from '../src/application/push.service.js';
 import { startNotifyConsumer } from '../src/consumers/notify.consumer.js';
 import { defaultAllowedOrigins } from '../src/domain/push.js';
+import { startOwnRabbit } from './helpers/own-rabbit.js';
 
 let mysql: MysqlHandle;
 let rabbit: RabbitHandle;
@@ -63,7 +64,7 @@ async function count(table: string): Promise<number> {
 
 beforeAll(async () => {
   mysql = await startMysql();
-  rabbit = await startRabbit();
+  rabbit = await startOwnRabbit();
   db = await mysql.createDatabase();
   await runMigrations(db.pool, 'migrations');
   broker = createBroker(rabbit.url, { declareExchanges: true });
