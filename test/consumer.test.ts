@@ -129,6 +129,29 @@ describe('notify.events consumer', () => {
     expect(errorLogs).toEqual([]);
   });
 
+  it('takes an order sent to the kitchen whose lines have modifiers, and notifies nobody', async () => {
+    const event = envelope('order.items_sent', 'ordering', {
+      order_id: 'ord-modifiers',
+      item_ids: ['line-1'],
+      station: 'kitchen',
+      ticket: {
+        number: '12',
+        channel: 'table',
+        table_label: '4',
+        items: [{ id: 'line-1', name: 'Hamburguesa', qty: 1, note: null, modifiers: ['Muy hecha', 'Queso'] }],
+      },
+    });
+
+    await publishEvent(event);
+
+    await vi.waitFor(async () => {
+      const [rows] = await db.pool.query('SELECT message_id FROM inbox WHERE message_id = ?', [event.id]);
+      expect(rows).toHaveLength(1);
+    });
+    expect(await notificationRows()).toHaveLength(0);
+    expect(errorLogs).toEqual([]);
+  });
+
   it('creates one notifications row for order.created with a promotion', async () => {
     const event = envelope('order.created', 'ordering', {
       order_id: 'ord-promo',
