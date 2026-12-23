@@ -2,6 +2,7 @@ import { consume, type Broker, type Consumer, type DbPool, type EventEnvelope } 
 import type { Logger } from 'pino';
 import { createNotifyService } from '../application/notify.service.js';
 import type { AlertService } from '../application/alerts.service.js';
+import type { OrderMessagesService } from '../application/order-messages.service.js';
 import type { PushService } from '../application/push.service.js';
 import { alertOf } from '../domain/alerts.js';
 import { safeErrorMeta } from '../domain/error-meta.js';
@@ -28,6 +29,7 @@ export interface NotifyConsumerOptions {
   recipientSalt?: string;
   pushService?: Pick<PushService, 'notifyReady' | 'forgetStaff'>;
   alertService?: Pick<AlertService, 'sound' | 'push'>;
+  orderMessages?: OrderMessagesService;
 }
 
 /** The staff member who left, was turned off or changed role, or null for any other audit entry. */
@@ -62,12 +64,17 @@ export async function startNotifyConsumer(options: NotifyConsumerOptions): Promi
     bindings: NOTIFY_BINDINGS,
     handler: async (event, tx) => {
       const job = await service.prepareEvent(event, tx);
-      const { pushService, alertService } = options;
+      const { pushService, alertService, orderMessages } = options;
+      if (event.type === 'order.created') await orderMessages?.onCreated(tx, event);
       const staffId = changedStaffId(event);
       if (staffId) await pushService?.forgetStaff(staffId);
       if (pushService && event.type === 'order.status_changed' && event.data.to === 'ready') {
         const orderId = event.data.order_id;
-        pushAfterCommit(() => pushService.notifyReady(orderId));
+        const messageId = await orderMessages?.onReady(tx, orderId);
+        pushAfterCommit(async () => {
+          const { sent } = await pushService.notifyReady(orderId);
+          if (messageId) await orderMessages?.afterPush(messageId, sent);
+        });
       }
       const alert = alertOf(event);
       if (alert && alertService) {

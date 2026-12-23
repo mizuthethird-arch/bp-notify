@@ -18,6 +18,7 @@ import { deleteConsentsByCustomer, upsertConsent } from '../infrastructure/conse
 import {
   deleteOrderContactsByCustomer,
   findOrderContact,
+  findPhonesOfCustomer,
   saveOrderContact,
 } from '../infrastructure/contacts.repository.js';
 import {
@@ -27,14 +28,22 @@ import {
   insertNotification,
   markNotificationFailed,
   markNotificationSent,
+  queueSmsInstead,
   scheduleNotificationRetry,
 } from '../infrastructure/notifications.repository.js';
+import { deleteOptIn } from '../infrastructure/opt-ins.repository.js';
 import { findTemplate } from '../infrastructure/templates.repository.js';
+import type { IsEnabled } from '../infrastructure/flags.js';
 import type { MailMessage, MailSender } from '../ports/mail.js';
+import type { SmsSender } from '../ports/sms.js';
+import type { WhatsappSender } from '../ports/whatsapp.js';
 
 export interface NotifyServiceDeps {
   pool: DbPool;
   mailSender: MailSender;
+  whatsappSender?: WhatsappSender;
+  smsSender?: SmsSender;
+  isEnabled?: IsEnabled;
   venueId: string;
   recipientSalt?: string;
   retryDelaysMs?: readonly number[];
@@ -62,13 +71,27 @@ export function createNotifyService(deps: NotifyServiceDeps) {
   const nowFn = deps.now ?? (() => new Date());
   const salt = deps.recipientSalt ?? '';
 
+  async function send({ id, channel, message }: DeliveryInput): Promise<{ providerId: string }> {
+    if (channel === 'email') return deps.mailSender.send(message);
+    const sender: SmsSender | undefined = channel === 'sms' ? deps.smsSender : deps.whatsappSender;
+    if (!sender) throw new Error('provider_missing');
+    return sender.send({ to: message.to, text: message.text, notificationId: id });
+  }
+
+  /** Hands a WhatsApp message that failed over to SMS at once, so the customer does not wait for the retries. */
+  async function handedToSms(tx: PoolConnection, { id, channel }: DeliveryInput): Promise<boolean> {
+    return (
+      channel === 'whatsapp' && (await deps.isEnabled?.('channels.sms')) === true && (await queueSmsInstead(tx, id))
+    );
+  }
+
   async function recordFailure(
     tx: PoolConnection,
     input: DeliveryInput,
     attempt: number,
     errorMessage: string,
   ): Promise<'retry' | 'failed'> {
-    if (input.retryable) {
+    if (input.retryable && !(await handedToSms(tx, input))) {
       const decision = nextRetryDecision(attempt, nowFn(), delaysMs);
       if (!decision.exhausted) {
         await scheduleNotificationRetry(tx, input.id, attempt, decision.nextRetryAt, errorMessage);
@@ -88,7 +111,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
     let providerId: string | null = null;
     let sendError = 'send_failed';
     try {
-      const result = await deps.mailSender.send(input.message);
+      const result = await send(input);
       providerId = result.providerId;
     } catch (error) {
       sendError = safeSendError(error);
@@ -191,6 +214,9 @@ export function createNotifyService(deps: NotifyServiceDeps) {
       if (event.data.customer_id) {
         await deleteNotificationsByCustomer(tx, event.data.customer_id);
         await deleteConsentsByCustomer(tx, event.data.customer_id);
+        for (const phone of await findPhonesOfCustomer(tx, event.data.customer_id)) {
+          await deleteOptIn(tx, hashRecipient(phone, salt));
+        }
         await deleteOrderContactsByCustomer(tx, event.data.customer_id);
         await deletePushByCustomer(tx, event.data.customer_id);
       }

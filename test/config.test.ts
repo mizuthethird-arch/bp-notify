@@ -14,6 +14,13 @@ const baseEnv = {
   RABBITMQ_URL: 'amqp://guest:guest@localhost:5672',
   JWKS_URL: 'http://identity:3000/.well-known/jwks.json',
   JWT_ISSUER: 'https://identity.barpraza.test',
+  WHATSAPP_APP_SECRET: 'whatsapp-app-secret',
+  WHATSAPP_VERIFY_TOKEN: 'whatsapp-verify-token',
+  SMS_AUTH_TOKEN: 'sms-auth-token-dev',
+  PUBLIC_WEBHOOKS_URL: 'https://bp.localhost/api/v1/webhooks',
+  IDENTITY_URL: 'http://identity:3000',
+  OPS_URL: 'http://ops:3000',
+  SERVICE_CLIENT_SECRET: 'secret',
   CSRF_ALLOWED_ORIGINS: 'https://bp.localhost, https://pwa.bp.localhost',
 };
 
@@ -43,7 +50,16 @@ describe('loadNotifyConfig', () => {
     expect(config.PUSH_ALLOWED_ORIGINS).toEqual(['https://fcm.googleapis.com', 'http://push-sink:4030']);
   });
 
-  it.each(['JWKS_URL', 'JWT_ISSUER', 'CSRF_ALLOWED_ORIGINS'])('refuses to start without %s', (name) => {
+  it.each([
+    'JWKS_URL',
+    'JWT_ISSUER',
+    'CSRF_ALLOWED_ORIGINS',
+    'WHATSAPP_APP_SECRET',
+    'WHATSAPP_VERIFY_TOKEN',
+    'SMS_AUTH_TOKEN',
+    'PUBLIC_WEBHOOKS_URL',
+    'SERVICE_CLIENT_SECRET',
+  ])('refuses to start without %s', (name) => {
     const env: Record<string, string> = { ...baseEnv };
     delete env[name];
     expect(() => loadNotifyConfig(env)).toThrow();

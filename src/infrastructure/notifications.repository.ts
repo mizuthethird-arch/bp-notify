@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DbPool } from '@barpraza/service-kit';
-import type { RowDataPacket } from 'mysql2';
+import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import type { Locale, NotificationChannel } from '../domain/events.js';
 
@@ -120,7 +120,7 @@ export async function markNotificationSent(
   attempts: number,
 ): Promise<void> {
   await db.query(
-    `UPDATE notifications SET status = 'sent', provider_id = ?, attempts = ?, next_retry_at = NULL, last_error = NULL WHERE id = ?`,
+    `UPDATE notifications SET status = IF(status = 'delivered', 'delivered', 'sent'), provider_id = ?, attempts = ?, next_retry_at = NULL, last_error = NULL WHERE id = ?`,
     [providerId, attempts, id],
   );
 }
@@ -155,4 +155,63 @@ export async function markNotificationFailed(
 /** Deletes all notification rows for a customer on GDPR erasure. */
 export async function deleteNotificationsByCustomer(tx: PoolConnection, customerId: string): Promise<void> {
   await tx.query('DELETE FROM notifications WHERE customer_id = ?', [customerId]);
+}
+
+/** Skips a held notification that a push made unnecessary, or makes it due now. */
+export async function settleNotification(db: DbPool, id: string, skip: boolean): Promise<void> {
+  await db.query(
+    skip
+      ? "UPDATE notifications SET status = 'skipped', next_retry_at = NULL, last_error = 'push_sent' WHERE id = ? AND status = 'queued' AND attempts = 0"
+      : "UPDATE notifications SET next_retry_at = NOW(3) WHERE id = ? AND status = 'queued' AND attempts = 0",
+    [id],
+  );
+}
+
+/** The final word of a provider about a message it accepted. */
+export type Receipt = 'delivered' | 'failed';
+
+/** Applies a receipt and answers whether it changed the notification. A delivered or failed one never moves back. */
+export async function applyReceipt(tx: PoolConnection, id: string, receipt: Receipt): Promise<boolean> {
+  const [result] = await tx.query<ResultSetHeader>(
+    "UPDATE notifications SET status = ?, next_retry_at = NULL, last_error = ? WHERE id = ? AND status IN ('queued', 'sent')",
+    [receipt, receipt === 'failed' ? 'not_delivered' : null, id],
+  );
+  return result.affectedRows === 1;
+}
+
+export async function findNotificationIdByProviderId(
+  tx: PoolConnection,
+  channel: NotificationChannel,
+  providerId: string,
+): Promise<string | null> {
+  const [rows] = await tx.query<RowDataPacket[]>(
+    'SELECT id FROM notifications WHERE provider_id = ? AND channel = ? ORDER BY created_at DESC LIMIT 1',
+    [providerId, channel],
+  );
+  return rows[0] ? String(rows[0]['id']) : null;
+}
+
+/** True for a notification of this channel created in the last day. */
+export async function isRecentNotification(
+  tx: PoolConnection,
+  id: string,
+  channel: NotificationChannel,
+): Promise<boolean> {
+  const [rows] = await tx.query<RowDataPacket[]>(
+    'SELECT 1 FROM notifications WHERE id = ? AND channel = ? AND created_at > DATE_SUB(NOW(3), INTERVAL 1 DAY)',
+    [id, channel],
+  );
+  return rows.length > 0;
+}
+
+/** Queues an SMS in place of a WhatsApp "ready" message that did not arrive. Any other notification is left alone. */
+export async function queueSmsInstead(tx: PoolConnection, id: string): Promise<boolean> {
+  const [result] = await tx.query<ResultSetHeader>(
+    `INSERT INTO notifications
+       (id, venue_id, customer_id, recipient_hash, phone_last3, channel, template, locale, status, attempts, next_retry_at, variables)
+     SELECT ?, venue_id, customer_id, recipient_hash, phone_last3, 'sms', template, locale, 'queued', 0, NOW(3), variables
+       FROM notifications WHERE id = ? AND channel = 'whatsapp' AND template = 'order_ready'`,
+    [randomUUID(), id],
+  );
+  return result.affectedRows === 1;
 }

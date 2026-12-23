@@ -10,22 +10,39 @@ import { readFileSync } from 'node:fs';
 import { createMailSender } from './adapters/providers/mail-provider.js';
 import { createWhatsappSender } from './adapters/providers/whatsapp-cloud.js';
 import { createWebPushSender } from './adapters/providers/web-push-sender.js';
+import { createTwilioSender } from './adapters/providers/twilio-sms.js';
 import { buildApp } from './app.js';
 import { createAlertService } from './application/alerts.service.js';
 import { createNotifyService } from './application/notify.service.js';
+import { createOrderMessagesService } from './application/order-messages.service.js';
+import { createProviderWebhooksService } from './application/provider-webhooks.service.js';
 import { createPushService } from './application/push.service.js';
+import { createReviewMessagesService } from './application/review-messages.service.js';
 import { createSupplierMessagesService } from './application/supplier-messages.service.js';
 import { createRetryWorker } from './application/retry.worker.js';
 import { loadNotifyConfig } from './config.js';
 import { startNotifyConsumer } from './consumers/notify.consumer.js';
 import { safeErrorMeta } from './domain/error-meta.js';
 import { defaultAllowedOrigins } from './domain/push.js';
+import { createFlags } from './infrastructure/flags.js';
 
 const config = loadNotifyConfig();
 const logger = createLogger(config.LOG_LEVEL);
 const pool = createPool(config);
 const broker = createBroker(config.RABBITMQ_URL);
 const mailSender = createMailSender(config);
+const whatsappSender = createWhatsappSender({ url: config.WHATSAPP_URL, token: config.WHATSAPP_TOKEN });
+
+const auth = createAuth({
+  jwksUrl: config.JWKS_URL,
+  issuer: config.JWT_ISSUER,
+  staffCookie: config.STAFF_COOKIE,
+  customerCookie: config.CUSTOMER_COOKIE,
+  identityUrl: config.IDENTITY_URL,
+  clientId: 'notify',
+  clientSecret: config.SERVICE_CLIENT_SECRET,
+});
+const isEnabled = createFlags({ opsUrl: config.OPS_URL, getServiceToken: auth.getServiceToken });
 
 const vapidPublicKey = readFileSync(config.VAPID_PUBLIC_KEY_FILE, 'utf8').trim();
 const pushService = createPushService({
@@ -43,6 +60,15 @@ const pushService = createPushService({
 const notifyService = createNotifyService({
   pool,
   mailSender,
+  whatsappSender,
+  smsSender: createTwilioSender({
+    url: config.SMS_URL,
+    accountSid: config.SMS_ACCOUNT_SID,
+    authToken: config.SMS_AUTH_TOKEN,
+    from: config.SMS_FROM,
+    webhooksUrl: config.PUBLIC_WEBHOOKS_URL,
+  }),
+  isEnabled,
   venueId: config.VENUE_ID,
   recipientSalt: config.RECIPIENT_HASH_SALT,
 });
@@ -52,7 +78,7 @@ const alertService = createAlertService({ pool, venueId: config.VENUE_ID, push: 
 const supplierMessages = createSupplierMessagesService({
   pool,
   mailSender,
-  whatsappSender: createWhatsappSender({ url: config.WHATSAPP_URL, token: config.WHATSAPP_TOKEN }),
+  whatsappSender,
   venueId: config.VENUE_ID,
   recipientSalt: config.RECIPIENT_HASH_SALT,
 });
@@ -85,13 +111,7 @@ const consumer = await startNotifyConsumer({
   recipientSalt: config.RECIPIENT_HASH_SALT,
   pushService,
   alertService,
-});
-
-const auth = createAuth({
-  jwksUrl: config.JWKS_URL,
-  issuer: config.JWT_ISSUER,
-  staffCookie: config.STAFF_COOKIE,
-  customerCookie: config.CUSTOMER_COOKIE,
+  orderMessages: createOrderMessagesService({ pool, recipientSalt: config.RECIPIENT_HASH_SALT, isEnabled }),
 });
 
 const server = buildApp(
@@ -112,7 +132,23 @@ const server = buildApp(
     allowedOrigins: config.CSRF_ALLOWED_ORIGINS,
     csrfCookie: config.CSRF_COOKIE,
   },
-  { service: supplierMessages, auth },
+  {
+    service: supplierMessages,
+    reviews: createReviewMessagesService({ pool, mailSender, recipientSalt: config.RECIPIENT_HASH_SALT }),
+    auth,
+  },
+  {
+    service: createProviderWebhooksService({
+      pool,
+      venueId: config.VENUE_ID,
+      recipientSalt: config.RECIPIENT_HASH_SALT,
+      isEnabled,
+    }),
+    whatsappAppSecret: config.WHATSAPP_APP_SECRET,
+    whatsappVerifyToken: config.WHATSAPP_VERIFY_TOKEN,
+    smsAuthToken: config.SMS_AUTH_TOKEN,
+    webhooksUrl: config.PUBLIC_WEBHOOKS_URL,
+  },
 ).listen(config.PORT, () => {
   logger.info({ port: config.PORT }, 'listening');
 });

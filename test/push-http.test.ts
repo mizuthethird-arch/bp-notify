@@ -62,7 +62,7 @@ beforeAll(async () => {
       allowedOrigins: [ORIGIN],
       csrfCookie: 'bp_csrf',
     },
-    { service: { send: () => Promise.resolve(null) }, auth },
+    { service: { send: () => Promise.resolve(null) }, reviews: { send: () => Promise.resolve('no_consent') }, auth },
   );
 });
 
