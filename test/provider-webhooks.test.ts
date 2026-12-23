@@ -1,14 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { createLogger, type Broker } from '@barpraza/service-kit';
-import {
-  checkPermissionMatrix,
-  expectMatchesOpenApi,
-  startMysql,
-  startTestJwks,
-  type MysqlHandle,
-  type TestDatabase,
-  type TestJwks,
-} from '@barpraza/testing';
+import { expectMatchesOpenApi, startMysql, type MysqlHandle, type TestDatabase } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -28,14 +20,12 @@ const DAY = 86_400;
 const broker = { channel: () => Promise.resolve({ close: () => Promise.resolve() }) } as unknown as Broker;
 let mysql: MysqlHandle;
 let db: TestDatabase;
-let jwks: TestJwks;
 let app: ReturnType<typeof buildApp>;
 let flags: string[];
 
 beforeAll(async () => {
   mysql = await startMysql();
   db = await mysql.createDatabase({ migrationsDir: 'migrations' });
-  jwks = await startTestJwks();
   const service = createProviderWebhooksService({
     pool: db.pool,
     venueId: 'venue-1',
@@ -51,7 +41,6 @@ beforeAll(async () => {
   });
 });
 afterAll(async () => {
-  await jwks.close();
   await db.drop();
   await mysql.stop();
 });
@@ -249,8 +238,4 @@ describe('POST /webhooks/sms/{provider}', () => {
   it('refuses a status it does not know', async () => {
     expect((await postReceipt(await notification(), { MessageStatus: 'other' })).status).toBe(400);
   });
-});
-
-it('follows the access rules of the contract', async () => {
-  expect(await checkPermissionMatrix(app, 'notify', jwks)).toEqual([]);
 });

@@ -20,6 +20,7 @@ import { buildApp } from '../src/app.js';
 import { createReviewMessagesService } from '../src/application/review-messages.service.js';
 import { createSupplierMessagesService } from '../src/application/supplier-messages.service.js';
 import { hashRecipient } from '../src/domain/events.js';
+import { webhookDeps } from './helpers/webhook-deps.js';
 import { startFakeSmtp, type FakeSmtp } from './helpers/fake-smtp.js';
 
 const VENUE = 'venue-1';
@@ -50,7 +51,16 @@ function buildTestApp() {
     venueId: VENUE,
     recipientSalt: 'salt',
   });
-  return buildApp('bp-notify', db.pool, createLogger('silent'), broker, undefined, alerts, { service, reviews, auth });
+  return buildApp(
+    'bp-notify',
+    db.pool,
+    createLogger('silent'),
+    broker,
+    undefined,
+    alerts,
+    { service, reviews, auth },
+    webhookDeps,
+  );
 }
 
 beforeAll(async () => {
