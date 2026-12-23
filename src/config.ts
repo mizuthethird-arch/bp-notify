@@ -23,6 +23,7 @@ export function loadNotifyConfig(source: EnvSource = process.env) {
         .string()
         .min(1)
         .transform((value) => value.split(',').map((origin) => origin.trim())),
+      CSRF_COOKIE: z.string().min(1).default('__Host-bp_csrf'),
       MAIL_SMTP_HOST: z.string().min(1).default('mailpit'),
       MAIL_SMTP_PORT: z.coerce.number().int().positive().default(1025),
       MAIL_FROM: z.string().min(1).default('no-reply@barpraza.gal'),

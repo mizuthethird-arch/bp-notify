@@ -3,7 +3,7 @@ import { runMigrations } from '@barpraza/service-kit';
 import { startMysql, type MysqlHandle, type TestDatabase } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPushService } from '../src/application/push.service.js';
+import { createPushService, type PushIdentity } from '../src/application/push.service.js';
 import { defaultAllowedOrigins } from '../src/domain/push.js';
 import { saveOrderTracking } from '../src/infrastructure/push.repository.js';
 import type { PushSender } from '../src/ports/push.js';
@@ -18,6 +18,10 @@ const sender = { send: vi.fn() } satisfies PushSender;
 const subscription = (n: number) => ({
   endpoint: `https://fcm.googleapis.com/fcm/send/device-${String(n)}`,
   keys: { p256dh: `p256dh-${String(n)}`, auth: `auth-${String(n)}` },
+});
+
+const asStaff = (userId: string, role = 'owner'): PushIdentity => ({
+  staff: { userId, staffId: `member-${userId}`, role },
 });
 
 function service() {
@@ -153,7 +157,7 @@ describe('subscribe', () => {
       { kind: 'customer', locale: 'es', subscription: subscription(1) },
       { customerId: 'cus-1' },
     );
-    await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(2) }, { staffId: 'staff-1' });
+    await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(2) }, asStaff('staff-1'));
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT kind, scope FROM push_subscriptions ORDER BY kind');
     expect(rows).toEqual([
       { kind: 'customer', scope: 'cus-1' },
@@ -175,7 +179,7 @@ describe('unsubscribe', () => {
   it('deletes a subscription and answers not_found the second time', async () => {
     const created = await service().subscribe(
       { kind: 'staff', locale: 'es', subscription: subscription(1) },
-      { staffId: 's' },
+      asStaff('s'),
     );
     await service().unsubscribe(created.id);
     expect(await count('push_subscriptions')).toBe(0);
@@ -198,7 +202,7 @@ describe('notifyReady', () => {
       { kind: 'customer', locale: 'es', subscription: subscription(3) },
       { customerId: 'cus-other' },
     );
-    await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(4) }, { staffId: 'staff-1' });
+    await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(4) }, asStaff('staff-1'));
     return guest;
   }
 
@@ -250,7 +254,7 @@ describe('purge', () => {
       { kind: 'guest', order_id: 'ord-1', tracking_token: token, locale: 'es', subscription: subscription(1) },
       {},
     );
-    await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(2) }, { staffId: 's' });
+    await service().subscribe({ kind: 'staff', locale: 'es', subscription: subscription(2) }, asStaff('s'));
     now = new Date('2026-12-09T00:00:00.000Z');
     await service().purge(90);
     expect(await count('push_subscriptions')).toBe(1);
@@ -280,5 +284,47 @@ describe('retry worker', () => {
     });
     await worker.runTick();
     expect(await count('push_subscriptions')).toBe(0);
+  });
+});
+
+describe('notifyStaff', () => {
+  const device = (n: number, identity: PushIdentity, locale: 'es' | 'gl' = 'es') =>
+    service().subscribe({ kind: 'staff', locale, subscription: subscription(n) }, identity);
+  const stockLow = { event: 'stock.low', stockItemId: 'st-1', onHand: '2', minLevel: '5' } as const;
+  const endpoints = () => sender.send.mock.calls.map(([target]) => (target as { endpoint: string }).endpoint);
+
+  it('reaches every phone of the roles, each in its language', async () => {
+    await device(1, asStaff('ana'));
+    await device(2, asStaff('ana'), 'gl');
+    await device(3, asStaff('pablo', 'kitchen'));
+    expect(await service().notifyStaff(['owner'], stockLow)).toEqual({ sent: 2, removed: 0 });
+    const bodies = sender.send.mock.calls.map(([, payload]) => JSON.parse(payload as string) as { body: string });
+    expect(bodies.map(({ body }) => body)).toEqual([
+      'Poco stock: quedan 2 y el mínimo es 5',
+      'Pouco stock: quedan 2 e o mínimo é 5',
+    ]);
+  });
+
+  it('follows the new role when the person subscribes again', async () => {
+    await device(1, asStaff('ana'));
+    await device(1, asStaff('ana', 'floor'));
+    expect(await service().notifyStaff(['owner'], stockLow)).toEqual({ sent: 0, removed: 0 });
+    expect(await service().notifyStaff(['floor'], stockLow)).toEqual({ sent: 1, removed: 0 });
+  });
+
+  it('drops a phone the push service forgot and goes on after an error', async () => {
+    await device(1, asStaff('ana'));
+    await device(2, asStaff('eva'));
+    sender.send.mockResolvedValueOnce('gone');
+    expect(await service().notifyStaff(['owner'], stockLow)).toEqual({ sent: 1, removed: 1 });
+    expect(await count('push_subscriptions')).toBe(1);
+  });
+
+  it('forgets the phones of one person', async () => {
+    await device(1, asStaff('ana'));
+    await device(2, asStaff('eva'));
+    await service().forgetStaff('member-ana');
+    await service().notifyStaff(['owner'], stockLow);
+    expect(endpoints()).toEqual(['https://fcm.googleapis.com/fcm/send/device-2']);
   });
 });

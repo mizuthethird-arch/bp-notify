@@ -1,7 +1,9 @@
-import { consume, type Broker, type Consumer, type DbPool } from '@barpraza/service-kit';
+import { consume, type Broker, type Consumer, type DbPool, type EventEnvelope } from '@barpraza/service-kit';
 import type { Logger } from 'pino';
 import { createNotifyService } from '../application/notify.service.js';
+import type { AlertService } from '../application/alerts.service.js';
 import type { PushService } from '../application/push.service.js';
+import { alertOf } from '../domain/alerts.js';
 import { safeErrorMeta } from '../domain/error-meta.js';
 import type { MailSender } from '../ports/mail.js';
 
@@ -12,6 +14,9 @@ export const NOTIFY_BINDINGS = [
   'customer.erasure_requested',
   'customer.export_ready',
   'feedback.received',
+  'stock.low',
+  'print.failed',
+  'audit.entry',
 ];
 
 export interface NotifyConsumerOptions {
@@ -21,7 +26,16 @@ export interface NotifyConsumerOptions {
   mailSender: MailSender;
   venueId: string;
   recipientSalt?: string;
-  pushService?: Pick<PushService, 'notifyReady'>;
+  pushService?: Pick<PushService, 'notifyReady' | 'forgetStaff'>;
+  alertService?: Pick<AlertService, 'sound' | 'push'>;
+}
+
+/** The staff member who left, was turned off or changed role, or null for any other audit entry. */
+function changedStaffId(event: EventEnvelope): string | null {
+  if (event.type !== 'audit.entry') return null;
+  const { action, entity_id: staffId, data } = event.data;
+  const accessChanged = /role_id|is_active/.test(String(data['changedFields']));
+  return action === 'staff.removed' || (action === 'staff.updated' && accessChanged) ? staffId : null;
 }
 
 /** Starts the RabbitMQ consumer on notify.events with inbox deduplication. */
@@ -33,6 +47,14 @@ export async function startNotifyConsumer(options: NotifyConsumerOptions): Promi
     recipientSalt: options.recipientSalt ?? '',
   });
 
+  function pushAfterCommit(push: () => Promise<unknown>): void {
+    setImmediate(() => {
+      void push().catch((error) => {
+        options.logger.error(safeErrorMeta(error), 'notify push error');
+      });
+    });
+  }
+
   return consume({
     broker: options.broker,
     pool: options.pool,
@@ -40,14 +62,17 @@ export async function startNotifyConsumer(options: NotifyConsumerOptions): Promi
     bindings: NOTIFY_BINDINGS,
     handler: async (event, tx) => {
       const job = await service.prepareEvent(event, tx);
-      const { pushService } = options;
+      const { pushService, alertService } = options;
+      const staffId = changedStaffId(event);
+      if (staffId) await pushService?.forgetStaff(staffId);
       if (pushService && event.type === 'order.status_changed' && event.data.to === 'ready') {
         const orderId = event.data.order_id;
-        setImmediate(() => {
-          void pushService.notifyReady(orderId).catch((error) => {
-            options.logger.error(safeErrorMeta(error), 'notify push error');
-          });
-        });
+        pushAfterCommit(() => pushService.notifyReady(orderId));
+      }
+      const alert = alertOf(event);
+      if (alert && alertService) {
+        await alertService.sound(alert, tx);
+        pushAfterCommit(() => alertService.push(alert));
       }
       if (job) {
         setImmediate(() => {
