@@ -219,6 +219,9 @@ describe('alerts on the phones of staff', () => {
     await publish(audit('staff.updated', 'renamed', { changedFields: 'display_name' }));
     await publish(audit('staff.updated', 'off', { changedFields: 'role_id,is_active' }));
     await publish(audit('staff.removed', 'gone'));
-    await vi.waitFor(async () => expect(await phones()).toEqual(['renamed', 'stays']));
+    await vi.waitFor(async () => {
+      expect(await phones()).toEqual(['renamed', 'stays']);
+      expect(await count('inbox')).toBe(4);
+    });
   });
 });
