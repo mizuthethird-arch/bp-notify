@@ -57,6 +57,7 @@ beforeAll(async () => {
     broker,
     { service, auth, vapidPublicKey: 'BPublicKey', allowedOrigins: [ORIGIN] },
     { service: createAlertService({ pool: db.pool, venueId: 'venue-1' }), auth },
+    { service: { send: () => Promise.resolve(null) }, auth },
   );
 });
 
