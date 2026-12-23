@@ -1,0 +1,27 @@
+{
+  "name": "WhatsApp recipient not allowed",
+  "priority": 1,
+  "request": {
+    "method": "POST",
+    "urlPath": "/sms-whatsapp/whatsapp/v21.0/dev-phone-id/messages",
+    "bodyPatterns": [
+      {
+        "contains": "error-case"
+      }
+    ]
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "error": {
+        "message": "(#131030) Recipient phone number not in allowed list",
+        "type": "OAuthException",
+        "code": 131030,
+        "fbtrace_id": "DEVTRACE"
+      }
+    }
+  }
+}

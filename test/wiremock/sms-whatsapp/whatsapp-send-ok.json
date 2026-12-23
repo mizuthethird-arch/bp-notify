@@ -1,0 +1,28 @@
+{
+  "name": "WhatsApp Cloud API send message",
+  "priority": 5,
+  "request": {
+    "method": "POST",
+    "urlPath": "/sms-whatsapp/whatsapp/v21.0/dev-phone-id/messages"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "messaging_product": "whatsapp",
+      "contacts": [
+        {
+          "input": "34600000000",
+          "wa_id": "34600000000"
+        }
+      ],
+      "messages": [
+        {
+          "id": "wamid.DEV0000000000000000"
+        }
+      ]
+    }
+  }
+}

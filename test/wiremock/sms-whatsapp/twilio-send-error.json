@@ -1,0 +1,25 @@
+{
+  "name": "Twilio invalid To number",
+  "priority": 1,
+  "request": {
+    "method": "POST",
+    "urlPath": "/sms-whatsapp/twilio/2010-04-01/Accounts/AC00000000000000000000000000000000/Messages.json",
+    "bodyPatterns": [
+      {
+        "contains": "error-case"
+      }
+    ]
+  },
+  "response": {
+    "status": 400,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "code": 21211,
+      "message": "The 'To' number is not a valid phone number.",
+      "more_info": "https://www.twilio.com/docs/errors/21211",
+      "status": 400
+    }
+  }
+}

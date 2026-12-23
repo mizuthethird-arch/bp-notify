@@ -1,0 +1,25 @@
+{
+  "name": "Twilio send SMS",
+  "priority": 5,
+  "request": {
+    "method": "POST",
+    "urlPath": "/sms-whatsapp/twilio/2010-04-01/Accounts/AC00000000000000000000000000000000/Messages.json"
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "sid": "SM00000000000000000000000000000000",
+      "account_sid": "AC00000000000000000000000000000000",
+      "status": "queued",
+      "to": "+34600000000",
+      "from": "+34900000000",
+      "body": "Tu pedido está listo",
+      "direction": "outbound-api",
+      "error_code": null,
+      "error_message": null
+    }
+  }
+}
