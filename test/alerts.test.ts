@@ -86,7 +86,15 @@ beforeAll(async () => {
     customerCookie: 'bp_customer',
   });
   alerts = createAlertService({ pool: db.pool, venueId: VENUE, now: () => NOW });
-  app = buildApp('bp-notify', db.pool, createLogger('silent'), broker, undefined, { service: alerts, auth });
+  app = buildApp(
+    'bp-notify',
+    db.pool,
+    createLogger('silent'),
+    broker,
+    undefined,
+    { service: alerts, auth },
+    { service: { send: () => Promise.resolve(null) }, auth },
+  );
 });
 
 afterAll(async () => {

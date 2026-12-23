@@ -39,6 +39,7 @@ const whatsappCalls: { url: string | undefined; auth: string | undefined; body: 
 
 function buildTestApp() {
   const auth = createAuth({ jwksUrl: `${jwks.url}/jwks`, issuer: jwks.issuer });
+  const alerts = { service: { listRules: () => Promise.resolve([]) }, auth };
   const service = createSupplierMessagesService({
     pool: db.pool,
     mailSender: createSmtpMailSender({ host: '127.0.0.1', port: smtp.port, from: 'no-reply@barpraza.test' }),
@@ -46,7 +47,7 @@ function buildTestApp() {
     venueId: VENUE,
     recipientSalt: 'salt',
   });
-  return buildApp('bp-notify', db.pool, createLogger('silent'), broker, undefined, undefined, { service, auth });
+  return buildApp('bp-notify', db.pool, createLogger('silent'), broker, undefined, alerts, { service, auth });
 }
 
 beforeAll(async () => {
