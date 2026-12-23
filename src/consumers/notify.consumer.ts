@@ -6,6 +6,7 @@ import type { OrderMessagesService } from '../application/order-messages.service
 import type { PushService } from '../application/push.service.js';
 import { alertOf } from '../domain/alerts.js';
 import { safeErrorMeta } from '../domain/error-meta.js';
+import { findOrderTracking } from '../infrastructure/push.repository.js';
 import type { MailSender } from '../ports/mail.js';
 
 export const NOTIFY_QUEUE = 'notify.events';
@@ -70,6 +71,7 @@ export async function startNotifyConsumer(options: NotifyConsumerOptions): Promi
       if (staffId) await pushService?.forgetStaff(staffId);
       if (pushService && event.type === 'order.status_changed' && event.data.to === 'ready') {
         const orderId = event.data.order_id;
+        if (!(await findOrderTracking(tx, orderId))) throw new Error('order.created has not arrived yet');
         const messageId = await orderMessages?.onReady(tx, orderId);
         pushAfterCommit(async () => {
           const { sent } = await pushService.notifyReady(orderId);

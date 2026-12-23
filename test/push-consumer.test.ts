@@ -144,6 +144,18 @@ describe('web push from order events', () => {
     await vi.waitFor(async () => expect(await smsRow()).toMatchObject({ status: 'skipped', last_error: 'push_sent' }));
   });
 
+  it('tries again when an order is ready before its creation arrives', async () => {
+    await publish(ready('ord-6'));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await count('notifications')).toBe(0);
+    await publish(created('ord-6', { customer_phone: '600000124' }));
+    const smsCount = async () => {
+      const [rows] = await db.pool.query<RowDataPacket[]>("SELECT id FROM notifications WHERE channel = 'sms'");
+      return rows.length;
+    };
+    await vi.waitFor(async () => expect(await smsCount()).toBe(1), 10_000);
+  }, 15_000);
+
   it('does not push for other status changes', async () => {
     await publish(created('ord-2'));
     await vi.waitFor(async () => expect(await count('order_tracking')).toBe(1));
