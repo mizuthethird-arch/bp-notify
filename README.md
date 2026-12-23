@@ -11,8 +11,10 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
   - `consent.changed` (updates `customer_consents`)
   - `customer.erasure_requested` (deletes `notifications`, `customer_consents`, and `order_contacts` for the customer)
   - `customer.export_ready` (sends `data_export` without storing or logging `export_url`)
+  - `order.created` and `order.status_changed` with a phone also queue the messages described in "WhatsApp and SMS"
   - `feedback.received` (raises `alert.raised` of kind `low_rating` for the owner when the rating is 2 or less)
 - **Produced (outbox)**:
+  - `whatsapp.message_received` (a customer wrote on WhatsApp; bp-channels keeps the conversation)
   - `alert.raised` (a late order: still `new` after the `order.late` rule threshold, once per order; carries the roles that see it and no contact data)
   - `notification.failed` (order mails are sent by the retry worker and retry 3 times at 1, 5, and 30 minutes; `data_export` is sent post-commit with a 2-minute grace lease and a narrow send-before-commit window, failing immediately on error)
 
@@ -32,6 +34,25 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
 ## Mail port
 
 `MailSender` (`src/ports/mail.ts`) is the only way the service sends email. `createMailSender` picks the adapter from `PROVIDER_MAIL`: `mock` sends to Mailpit, `real` sends to `MAIL_SMTP_HOST` and fails to start while that host is still `mailpit`. `test/mail-contract.ts` holds the cases every adapter must pass; pass a new target to `describeMailContract` to run them against a provider sandbox.
+
+## WhatsApp and SMS
+
+- A customer who writes to the bar on WhatsApp accepts messages about their orders there. `BAJA`, `BAIXA` or `STOP` ends it. Only a hash of the phone is kept.
+- That customer gets the confirmation and "ready" on WhatsApp. Everyone else with a phone gets "ready" by SMS.
+- "Ready" waits for the push. When a device got it, no message is sent. When WhatsApp fails or reports that it could not deliver, the SMS goes at once.
+- The receipts move a notification to `delivered` or `failed` and never back.
+- The flags `channels.whatsapp` and `channels.sms` of bp-ops turn each one on.
+- `POST /internal/review-messages` asks a customer with marketing consent for a Google review.
+
+| Variable                                           | Description                                           |
+| -------------------------------------------------- | ----------------------------------------------------- |
+| `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`     | Check the webhook of WhatsApp (16 characters or more) |
+| `SMS_AUTH_TOKEN`                                   | Sends SMS and checks their receipts                   |
+| `SMS_URL`, `SMS_ACCOUNT_SID`, `SMS_FROM`           | The SMS provider, WireMock by default                 |
+| `PUBLIC_WEBHOOKS_URL`                              | Public address of `/api/v1/webhooks`, without a slash |
+| `IDENTITY_URL`, `OPS_URL`, `SERVICE_CLIENT_SECRET` | Read the feature flags                                |
+
+Each secret can come from a file with `_FILE`. Outside the 24 hours after a customer writes, the real WhatsApp only accepts approved templates: set them up at go-live.
 
 ## Alert rules
 

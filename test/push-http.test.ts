@@ -12,6 +12,7 @@ import {
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { webhookDeps } from './helpers/webhook-deps.js';
 import { createAlertService } from '../src/application/alerts.service.js';
 import { createPushService } from '../src/application/push.service.js';
 import { defaultAllowedOrigins } from '../src/domain/push.js';
@@ -62,7 +63,8 @@ beforeAll(async () => {
       allowedOrigins: [ORIGIN],
       csrfCookie: 'bp_csrf',
     },
-    { service: { send: () => Promise.resolve(null) }, auth },
+    { service: { send: () => Promise.resolve(null) }, reviews: { send: () => Promise.resolve('no_consent') }, auth },
+    webhookDeps,
   );
 });
 

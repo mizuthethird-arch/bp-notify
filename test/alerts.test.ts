@@ -14,6 +14,7 @@ import type { RowDataPacket } from 'mysql2';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { webhookDeps } from './helpers/webhook-deps.js';
 import { createAlertService, type AlertService } from '../src/application/alerts.service.js';
 import { createRetryWorker } from '../src/application/retry.worker.js';
 import type { AlertRulesInput, StaffAlert } from '../src/domain/alerts.js';
@@ -102,7 +103,8 @@ beforeAll(async () => {
     broker,
     undefined,
     { service: alerts, auth, allowedOrigins: [ORIGIN], csrfCookie: 'bp_csrf' },
-    { service: { send: () => Promise.resolve(null) }, auth },
+    { service: { send: () => Promise.resolve(null) }, reviews: { send: () => Promise.resolve('no_consent') }, auth },
+    webhookDeps,
   );
 });
 

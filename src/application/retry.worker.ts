@@ -48,17 +48,18 @@ export function createRetryWorker(options: RetryWorkerOptions) {
     if (!vars?.orderId) return failRow(row, 'not_retryable');
 
     const contact = await findOrderContact(options.pool, vars.orderId);
-    if (!contact) return failRow(row, 'contact_missing');
+    const to = row.channel === 'email' ? contact?.email : contact?.phone;
+    if (!to) return failRow(row, 'contact_missing');
 
     const rendered = renderTemplate(template, vars);
     return {
       id: row.id,
       venueId: row.venueId,
       channel: row.channel,
-      recipient: contact.email,
+      recipient: to,
       retryable: true,
       message: {
-        to: contact.email,
+        to,
         subject: rendered.subject,
         html: rendered.html,
         text: rendered.text,

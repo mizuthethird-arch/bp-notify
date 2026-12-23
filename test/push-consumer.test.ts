@@ -4,6 +4,7 @@ import { startMysql, type MysqlHandle, type RabbitHandle, type TestDatabase } fr
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAlertService, type AlertService } from '../src/application/alerts.service.js';
+import { createOrderMessagesService } from '../src/application/order-messages.service.js';
 import { createPushService } from '../src/application/push.service.js';
 import { startNotifyConsumer } from '../src/consumers/notify.consumer.js';
 import { defaultAllowedOrigins } from '../src/domain/push.js';
@@ -85,6 +86,11 @@ beforeAll(async () => {
     venueId: 'venue-1',
     pushService,
     alertService: alerts,
+    orderMessages: createOrderMessagesService({
+      pool: db.pool,
+      recipientSalt: '',
+      isEnabled: () => Promise.resolve(true),
+    }),
   });
   stopConsumer = consumer.stop;
 });
@@ -116,6 +122,26 @@ describe('web push from order events', () => {
     await publish(ready('ord-1'));
     await vi.waitFor(() => expect(sender.send).toHaveBeenCalledTimes(1));
     expect(JSON.parse(sender.send.mock.calls[0]?.[1] as string).body).toBe('Tu pedido #45 está listo');
+  });
+
+  it('lets the SMS go only when the order has no device for a push', async () => {
+    const smsRow = async () => {
+      const [rows] = await db.pool.query<RowDataPacket[]>(
+        "SELECT status, last_error, next_retry_at <= NOW(3) AS is_due FROM notifications WHERE channel = 'sms'",
+      );
+      return rows[0];
+    };
+    await publish(created('ord-4', { customer_phone: '600000123' }));
+    await publish(ready('ord-4'));
+    await vi.waitFor(async () => expect(await smsRow()).toMatchObject({ status: 'queued', is_due: 1 }));
+
+    await db.pool.query('DELETE FROM notifications');
+    await db.pool.query(
+      `INSERT INTO push_subscriptions (id, venue_id, kind, scope, locale, endpoint, endpoint_hash, p256dh, auth, expires_at)
+       VALUES (UUID(), 'venue-1', 'guest', 'ord-4', 'es', 'https://fcm.googleapis.com/w', SHA2('https://fcm.googleapis.com/w', 256), 'p', 'a', NULL)`,
+    );
+    await publish(ready('ord-4'));
+    await vi.waitFor(async () => expect(await smsRow()).toMatchObject({ status: 'skipped', last_error: 'push_sent' }));
   });
 
   it('does not push for other status changes', async () => {

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { EventEnvelope } from '@barpraza/service-kit';
+import { phoneDigits } from './phone.js';
 
 export type NotificationChannel = 'email' | 'push' | 'sms' | 'whatsapp';
 export type Locale = 'es' | 'gl';
@@ -8,7 +9,8 @@ export type Locale = 'es' | 'gl';
 export interface StoredOrderContact {
   orderId: string;
   venueId: string;
-  email: string;
+  email: string | null;
+  phone: string | null;
   customerId: string | null;
   locale: Locale;
 }
@@ -57,15 +59,19 @@ export function isDeliverableEmail(email: string): boolean {
   return email.length <= 254 && /^[^\s@,<>;"]+@[^\s@,<>;"]+\.[^\s@,<>;"]+$/.test(email);
 }
 
-/** Extracts order contact details from order.created when customer_email is present. */
+/** Extracts order contact details from order.created when a usable email or phone is present. */
 export function extractOrderContact(event: EventEnvelope): StoredOrderContact | null {
   if (event.type !== 'order.created') return null;
-  const email = event.data.customer_email?.trim();
-  if (!email || !isDeliverableEmail(email)) return null;
+  const address = event.data.customer_email?.trim();
+  const email = address && isDeliverableEmail(address) ? address : null;
+  const digits = phoneDigits(event.data.customer_phone ?? '');
+  const phone = /^\d{10,15}$/.test(digits) ? digits : null;
+  if (email === null && phone === null) return null;
   return {
     orderId: event.data.order_id,
     venueId: event.venue_id,
     email,
+    phone,
     customerId: event.data.customer_id ?? null,
     locale: normalizeLocale(event.data.locale),
   };
@@ -104,7 +110,7 @@ export function eventToNotificationIntent(
 ): NotificationIntent | null {
   if (event.type === 'order.created') {
     const contact = extractOrderContact(event);
-    if (!contact) return null;
+    if (!contact?.email) return null;
     return buildIntent({
       venueId: event.venue_id,
       customerId: contact.customerId,
@@ -123,7 +129,7 @@ export function eventToNotificationIntent(
   }
 
   if (event.type === 'order.status_changed' && event.data.to === 'ready') {
-    if (!storedContact) return null;
+    if (!storedContact?.email) return null;
     return buildIntent({
       venueId: event.venue_id,
       customerId: storedContact.customerId,
@@ -137,7 +143,7 @@ export function eventToNotificationIntent(
   }
 
   if (event.type === 'order.cancelled') {
-    if (!storedContact) return null;
+    if (!storedContact?.email) return null;
     return buildIntent({
       venueId: event.venue_id,
       customerId: storedContact.customerId,
