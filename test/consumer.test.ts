@@ -3,7 +3,7 @@ import { createBroker, createLogger, runMigrations, type Broker } from '@barpraz
 import { startMysql, startRabbit, type MysqlHandle, type RabbitHandle, type TestDatabase } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { startNotifyConsumer } from '../src/consumers/notify.consumer.js';
+import { NOTIFY_QUEUE, startNotifyConsumer } from '../src/consumers/notify.consumer.js';
 
 let mysql: MysqlHandle;
 let rabbit: RabbitHandle;
@@ -304,6 +304,12 @@ describe('notify.events consumer', () => {
       );
       await vi.waitFor(() => {
         expect(JSON.stringify(errorLogs)).toContain('MysqlError');
+      });
+      await vi.waitFor(async () => {
+        const channel = await broker.confirmChannel();
+        const { messageCount } = await channel.checkQueue(`${NOTIFY_QUEUE}.retry.1s`);
+        await channel.close();
+        expect(messageCount).toBe(1);
       });
       const serialized = JSON.stringify(errorLogs);
       expect(serialized).not.toContain(email);
