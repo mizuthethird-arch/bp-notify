@@ -47,7 +47,7 @@ const notifyService = createNotifyService({
   recipientSalt: config.RECIPIENT_HASH_SALT,
 });
 
-const alertService = createAlertService({ pool, venueId: config.VENUE_ID });
+const alertService = createAlertService({ pool, venueId: config.VENUE_ID, push: pushService });
 
 const supplierMessages = createSupplierMessagesService({
   pool,
@@ -84,6 +84,7 @@ const consumer = await startNotifyConsumer({
   venueId: config.VENUE_ID,
   recipientSalt: config.RECIPIENT_HASH_SALT,
   pushService,
+  alertService,
 });
 
 const auth = createAuth({
@@ -102,9 +103,15 @@ const server = buildApp(
     service: pushService,
     auth,
     vapidPublicKey,
+    staffCookie: config.STAFF_COOKIE,
     allowedOrigins: config.CSRF_ALLOWED_ORIGINS,
   },
-  { service: alertService, auth },
+  {
+    service: alertService,
+    auth,
+    allowedOrigins: config.CSRF_ALLOWED_ORIGINS,
+    csrfCookie: config.CSRF_COOKIE,
+  },
   { service: supplierMessages, auth },
 ).listen(config.PORT, () => {
   logger.info({ port: config.PORT }, 'listening');

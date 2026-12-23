@@ -8,7 +8,7 @@ import {
 } from '../infrastructure/notifications.repository.js';
 import { findTemplate } from '../infrastructure/templates.repository.js';
 import type { DeliveryInput, createNotifyService } from './notify.service.js';
-import type { createAlertService } from './alerts.service.js';
+import type { AlertService } from './alerts.service.js';
 import type { PushService } from './push.service.js';
 
 export interface RetryWorkerOptions {
@@ -17,7 +17,7 @@ export interface RetryWorkerOptions {
   pollMs: number;
   contactRetentionDays: number;
   pushService?: Pick<PushService, 'purge'>;
-  alertService?: Pick<ReturnType<typeof createAlertService>, 'raiseLateOrders'>;
+  alertService?: Pick<AlertService, 'raiseLateOrders'>;
   venueId?: string;
   onError: (error: unknown) => void;
 }

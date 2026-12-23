@@ -23,6 +23,8 @@ export interface NewSubscription {
   locale: Locale;
   target: PushTarget;
   expiresAt: Date | null;
+  /** The staff member and role behind a staff device. */
+  staff: { staffId: string; role: string } | null;
 }
 
 export interface ReadySubscription extends PushTarget {
@@ -46,6 +48,14 @@ const toTracking = (row: TrackingRow): OrderTracking => ({
   customerId: row.customer_id,
   trackingTokenHash: row.tracking_token_hash,
   pickupAt: row.pickup_at,
+});
+
+const toReadySubscription = (row: RowDataPacket): ReadySubscription => ({
+  id: row['id'] as string,
+  endpoint: row['endpoint'] as string,
+  p256dh: row['p256dh'] as string,
+  auth: row['auth'] as string,
+  locale: row['locale'] as Locale,
 });
 
 /** Keeps what a push needs to know about an order: its number, owner, pickup time and the hash of its tracking token. */
@@ -81,20 +91,25 @@ export async function saveSubscription(db: Db, input: NewSubscription): Promise<
   );
   const existing = rows[0]?.['id'] as string | undefined;
   if (existing) {
-    await db.query('UPDATE push_subscriptions SET p256dh = ?, auth = ?, locale = ?, expires_at = ? WHERE id = ?', [
-      input.target.p256dh,
-      input.target.auth,
-      input.locale,
-      input.expiresAt,
-      existing,
-    ]);
+    await db.query(
+      'UPDATE push_subscriptions SET p256dh = ?, auth = ?, locale = ?, expires_at = ?, staff_id = ?, staff_role = ? WHERE id = ?',
+      [
+        input.target.p256dh,
+        input.target.auth,
+        input.locale,
+        input.expiresAt,
+        input.staff?.staffId ?? null,
+        input.staff?.role ?? null,
+        existing,
+      ],
+    );
     return existing;
   }
   const id = randomUUID();
   await db.query(
     `INSERT INTO push_subscriptions
-       (id, venue_id, kind, scope, locale, endpoint, endpoint_hash, p256dh, auth, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, venue_id, kind, scope, locale, endpoint, endpoint_hash, p256dh, auth, expires_at, staff_id, staff_role)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       input.venueId,
@@ -106,6 +121,8 @@ export async function saveSubscription(db: Db, input: NewSubscription): Promise<
       input.target.p256dh,
       input.target.auth,
       input.expiresAt,
+      input.staff?.staffId ?? null,
+      input.staff?.role ?? null,
     ],
   );
   return id;
@@ -131,13 +148,26 @@ export async function findReadySubscriptions(
      ORDER BY kind, created_at, id`,
     [orderId, customerId ?? '', now],
   );
-  return rows.map((row) => ({
-    id: row['id'] as string,
-    endpoint: row['endpoint'] as string,
-    p256dh: row['p256dh'] as string,
-    auth: row['auth'] as string,
-    locale: row['locale'] as Locale,
-  }));
+  return rows.map(toReadySubscription);
+}
+
+/** The devices of the staff of a venue with one of these roles. */
+export async function findStaffSubscriptions(
+  db: Db,
+  venueId: string,
+  roles: readonly string[],
+): Promise<ReadySubscription[]> {
+  const [rows] = await db.query<RowDataPacket[]>(
+    `SELECT id, endpoint, p256dh, auth, locale FROM push_subscriptions
+     WHERE venue_id = ? AND kind = 'staff' AND staff_role IN (?) ORDER BY created_at, id`,
+    [venueId, roles],
+  );
+  return rows.map(toReadySubscription);
+}
+
+/** Deletes every device of a staff member. */
+export async function deleteStaffSubscriptions(db: Db, staffId: string): Promise<void> {
+  await db.query('DELETE FROM push_subscriptions WHERE staff_id = ?', [staffId]);
 }
 
 /** Deletes the subscriptions with these ids. */

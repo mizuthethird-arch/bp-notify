@@ -12,15 +12,18 @@ import {
 } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import request from 'supertest';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
-import { createAlertService } from '../src/application/alerts.service.js';
+import { createAlertService, type AlertService } from '../src/application/alerts.service.js';
 import { createRetryWorker } from '../src/application/retry.worker.js';
+import type { AlertRulesInput, StaffAlert } from '../src/domain/alerts.js';
 import { createNotifyService } from '../src/application/notify.service.js';
 import { markLateAlerted } from '../src/infrastructure/alerts.repository.js';
 import { saveOrderTracking } from '../src/infrastructure/push.repository.js';
 
 const VENUE = 'venue-1';
+const ORIGIN = 'https://bp.localhost';
+const push = { notifyStaff: vi.fn() };
 const NOW = new Date('2026-12-20T12:00:00.000Z');
 const broker = { channel: () => Promise.resolve({ close: () => Promise.resolve() }) } as unknown as Broker;
 
@@ -28,7 +31,13 @@ let mysql: MysqlHandle;
 let db: TestDatabase;
 let jwks: TestJwks;
 let app: ReturnType<typeof buildApp>;
-let alerts: ReturnType<typeof createAlertService>;
+let alerts: AlertService;
+let now = NOW;
+
+interface Rule {
+  event: string;
+  channel: string;
+}
 
 const minutesAgo = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000);
 
@@ -85,14 +94,14 @@ beforeAll(async () => {
     staffCookie: 'bp_staff',
     customerCookie: 'bp_customer',
   });
-  alerts = createAlertService({ pool: db.pool, venueId: VENUE, now: () => NOW });
+  alerts = createAlertService({ pool: db.pool, venueId: VENUE, push, now: () => now });
   app = buildApp(
     'bp-notify',
     db.pool,
     createLogger('silent'),
     broker,
     undefined,
-    { service: alerts, auth },
+    { service: alerts, auth, allowedOrigins: [ORIGIN], csrfCookie: 'bp_csrf' },
     { service: { send: () => Promise.resolve(null) }, auth },
   );
 });
@@ -104,13 +113,16 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  now = NOW;
+  push.notifyStaff.mockReset();
+  await db.pool.query('DELETE FROM alert_quiet_hours');
   await db.pool.query('DELETE FROM order_tracking');
   await db.pool.query('DELETE FROM outbox');
   await db.pool.query('DELETE FROM staff_alert_rules');
 });
 
 describe('GET /api/v1/alert-rules', () => {
-  const owner = () => jwks.signStaffToken({ role: 'owner', perms: ['settings.manage'] });
+  const owner = () => jwks.signStaffToken({ role: 'owner', perms: ['orders.view'] });
 
   it('seeds and returns the default rules of the venue', async () => {
     const res = await request(app)
@@ -118,11 +130,12 @@ describe('GET /api/v1/alert-rules', () => {
       .set('Cookie', `bp_staff=${await owner()}`);
     expect(res.status).toBe(200);
     expectMatchesOpenApi(res, 'notify', 'getAlertRules');
-    expect(res.body.rules).toHaveLength(3);
-    const late = res.body.rules.find((rule: { event: string }) => rule.event === 'order.late');
+    expect(res.body.rules).toHaveLength(10);
+    expect(res.body.quiet_hours).toBeNull();
+    const late = res.body.rules.find((rule: Rule) => rule.event === 'order.late' && rule.channel === 'sound');
     expect(late).toMatchObject({ channel: 'sound', threshold_min: 10, enabled: true });
     expect(late.roles).toEqual(['owner', 'floor', 'kitchen']);
-    const stock = res.body.rules.find((rule: { event: string }) => rule.event === 'stock.low');
+    const stock = res.body.rules.find((rule: Rule) => rule.event === 'stock.low' && rule.channel === 'push');
     expect(stock).toMatchObject({ channel: 'push', enabled: false });
   });
 
@@ -132,7 +145,7 @@ describe('GET /api/v1/alert-rules', () => {
     const second = await request(app).get('/api/v1/alert-rules').set('Cookie', cookie);
     expect(second.body).toEqual(first.body);
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS n FROM staff_alert_rules');
-    expect(rows[0]?.['n']).toBe(3);
+    expect(rows[0]?.['n']).toBe(10);
   });
 
   it('registers no route the contract does not declare', () => {
@@ -141,6 +154,148 @@ describe('GET /api/v1/alert-rules', () => {
 
   it('refuses every caller the contract does not allow', async () => {
     expect(await checkPermissionMatrix(app, 'notify', jwks)).toEqual([]);
+  });
+});
+
+describe('PUT /api/v1/alert-rules', () => {
+  const rule = (event: string, channel: string, enabled: boolean, threshold_min = 0) => ({
+    event,
+    channel,
+    enabled,
+    threshold_min,
+  });
+  const stockPush = rule('stock.low', 'push', true);
+
+  async function put(body: object, perms = ['settings.manage'], csrf = 'token') {
+    const cookie = await jwks.signStaffToken({ role: 'owner', perms });
+    return request(app)
+      .put('/api/v1/alert-rules')
+      .set('Origin', ORIGIN)
+      .set('X-CSRF-Token', csrf)
+      .set('Cookie', `bp_staff=${cookie}; bp_csrf=token`)
+      .send(body);
+  }
+
+  it('changes the rules it names, keeps the others and saves the quiet hours', async () => {
+    const quiet_hours = { from: '23:30', to: '08:00' };
+    const res = await put({ rules: [stockPush, rule('order.late', 'sound', true, 5)], quiet_hours });
+    expect(res.status).toBe(200);
+    expectMatchesOpenApi(res, 'notify', 'putAlertRules');
+    expect(res.body.quiet_hours).toEqual(quiet_hours);
+    expect(res.body.rules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ...stockPush, roles: ['owner'] }),
+        expect.objectContaining(rule('order.late', 'sound', true, 5)),
+        expect.objectContaining(rule('order.created', 'sound', true)),
+      ]),
+    );
+    const moved = await put({ rules: [stockPush], quiet_hours: { from: '00:00', to: '07:00' } });
+    expect(moved.body.quiet_hours).toEqual({ from: '00:00', to: '07:00' });
+    const cleared = await put({ rules: [stockPush], quiet_hours: null });
+    expect(cleared.body.quiet_hours).toBeNull();
+  });
+
+  it.each([
+    ['an unknown event', { rules: [rule('order.lost', 'push', true)], quiet_hours: null }],
+    ['an unknown channel', { rules: [rule('stock.low', 'sms', true)], quiet_hours: null }],
+    ['the same rule twice', { rules: [stockPush, stockPush], quiet_hours: null }],
+    ['a late order under a minute', { rules: [rule('order.late', 'push', true)], quiet_hours: null }],
+    ['a threshold on another event', { rules: [rule('stock.low', 'push', true, 5)], quiet_hours: null }],
+    ['a threshold over two hours', { rules: [rule('order.late', 'push', true, 121)], quiet_hours: null }],
+    ['no rules', { rules: [], quiet_hours: null }],
+    ['a wrong hour', { rules: [stockPush], quiet_hours: { from: '24:00', to: '08:00' } }],
+    ['roles, which cannot change', { rules: [{ ...stockPush, roles: ['kitchen'] }], quiet_hours: null }],
+  ])('refuses %s', async (_name, body) => {
+    const res = await put(body);
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('validation_error');
+  });
+
+  it('refuses a person who cannot change the settings, and a request without the CSRF token', async () => {
+    expect((await put({ rules: [stockPush], quiet_hours: null }, ['orders.view'])).status).toBe(403);
+    const forged = await put({ rules: [stockPush], quiet_hours: null }, ['settings.manage'], 'other');
+    expect([forged.status, forged.body.error.code]).toEqual([403, 'csrf']);
+  });
+});
+
+describe('alerts of staff', () => {
+  const stockLow = { event: 'stock.low', stockItemId: 'st-1', onHand: '2', minLevel: '5' } as const;
+
+  async function turnOn(event: string, channel: string, quiet: { from: string; to: string } | null = null) {
+    const threshold_min = event === 'order.late' ? 5 : 0;
+    const rule = { event, channel, threshold_min, enabled: true } as AlertRulesInput['rules'][number];
+    await alerts.save({ rules: [rule], quiet_hours: quiet });
+  }
+
+  async function sound(alert: StaffAlert) {
+    const conn = await db.pool.getConnection();
+    await alerts.sound(alert, conn);
+    conn.release();
+    return (await raised()).map((event) => event.data);
+  }
+
+  it('pushes to the owner only when the rule is on', async () => {
+    await alerts.push(stockLow);
+    expect(push.notifyStaff).not.toHaveBeenCalled();
+    await turnOn('stock.low', 'push');
+    await alerts.push(stockLow);
+    expect(push.notifyStaff).toHaveBeenCalledExactlyOnceWith(['owner'], stockLow);
+  });
+
+  it.each([
+    ['23:30', '08:00', '2026-12-20T22:29:00Z', 1],
+    ['23:30', '08:00', '2026-12-20T22:30:00Z', 0],
+    ['23:30', '08:00', '2026-12-20T06:59:00Z', 0],
+    ['23:30', '08:00', '2026-12-20T07:00:00Z', 1],
+    ['14:00', '16:00', '2026-07-20T12:30:00Z', 0],
+    ['14:00', '16:00', '2026-07-20T14:00:00Z', 1],
+    ['14:00', '14:00', '2026-07-20T12:00:00Z', 1],
+  ])('with quiet hours %s to %s in Madrid, at %s it sends %i', async (from, to, at, sent) => {
+    await turnOn('stock.low', 'push', { from, to });
+    now = new Date(at);
+    await alerts.push(stockLow);
+    expect(push.notifyStaff).toHaveBeenCalledTimes(sent);
+  });
+
+  it('sounds on the consoles for a printer that fails', async () => {
+    expect(await sound({ event: 'print.failed', printerId: 'pr-1' })).toEqual([
+      { kind: 'print_failed', roles: ['owner', 'floor', 'kitchen'] },
+    ]);
+  });
+
+  it('sounds for low stock and for a data request only when their rules are on', async () => {
+    const request = { event: 'customer.erasure_requested', requestId: 'r', dueAt: NOW.toISOString() } as const;
+    expect(await sound(stockLow)).toEqual([]);
+    await turnOn('stock.low', 'sound');
+    expect(await sound(stockLow)).toEqual([{ kind: 'low_stock', roles: ['owner'], stock_item_id: 'st-1' }]);
+    await db.pool.query('DELETE FROM outbox');
+    await turnOn('customer.erasure_requested', 'sound');
+    expect(await sound(request)).toEqual([{ kind: 'data_request', roles: ['owner'] }]);
+  });
+
+  it('raises nothing for a new order, which the console already hears', async () => {
+    expect(await sound({ event: 'order.created', orderId: 'o', number: 1 })).toEqual([]);
+  });
+
+  it('pushes a late order once, with its own threshold', async () => {
+    await turnOn('order.late', 'push');
+    await track('ord-1', 6, 45);
+    await alerts.raiseLateOrders();
+    await Promise.all([alerts.raiseLateOrders(), alerts.raiseLateOrders()]);
+    expect(await raised()).toHaveLength(0);
+    expect(push.notifyStaff).toHaveBeenCalledExactlyOnceWith(['owner'], {
+      event: 'order.late',
+      orderId: 'ord-1',
+      number: 45,
+      minutes: 6,
+    });
+  });
+
+  it('pushes a late order once when two workers see it together', async () => {
+    await turnOn('order.late', 'push');
+    await track('ord-1', 6);
+    await Promise.all([alerts.raiseLateOrders(), alerts.raiseLateOrders()]);
+    expect(push.notifyStaff).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -213,7 +368,7 @@ describe('late orders', () => {
   });
 
   it('raises nothing when the rule is off', async () => {
-    await alerts.listRules();
+    await alerts.settings();
     await db.pool.query("UPDATE staff_alert_rules SET enabled = 0 WHERE event = 'order.late'");
     await track('ord-1', 20);
     await alerts.raiseLateOrders();
@@ -229,12 +384,12 @@ describe('late orders', () => {
   it('counts the minutes from the clock when no time is given', async () => {
     await track('ord-1', 0);
     await db.pool.query('UPDATE order_tracking SET created_at = ?', [new Date(Date.now() - 11 * 60_000)]);
-    const live = createAlertService({ pool: db.pool, venueId: VENUE });
+    const live = createAlertService({ pool: db.pool, venueId: VENUE, push });
     expect(await live.raiseLateOrders()).toBe(1);
   });
 
   it('uses the threshold of the rule', async () => {
-    await alerts.listRules();
+    await alerts.settings();
     await db.pool.query("UPDATE staff_alert_rules SET threshold_min = 3 WHERE event = 'order.late'");
     await track('ord-1', 4);
     await alerts.raiseLateOrders();
@@ -253,8 +408,8 @@ describe('alert guards', () => {
   it('marks an order as alerted only once', async () => {
     await track('ord-1', 20);
     const conn = await db.pool.getConnection();
-    expect(await markLateAlerted(conn, 'ord-1', NOW)).toBe(true);
-    expect(await markLateAlerted(conn, 'ord-1', NOW)).toBe(false);
+    expect(await markLateAlerted(conn, 'ord-1', NOW, 'sound')).toBe(true);
+    expect(await markLateAlerted(conn, 'ord-1', NOW, 'sound')).toBe(false);
     conn.release();
   });
 

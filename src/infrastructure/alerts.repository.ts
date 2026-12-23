@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { DbPool } from '@barpraza/service-kit';
-import type { RowDataPacket } from 'mysql2';
+import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
-import { DEFAULT_ALERT_RULES, type AlertRule } from '../domain/alerts.js';
+import {
+  DEFAULT_ALERT_RULES,
+  type AlertChannel,
+  type AlertRule,
+  type AlertRulesInput,
+  type QuietHours,
+} from '../domain/alerts.js';
 
 type Db = PoolConnection | DbPool;
 
@@ -50,11 +56,48 @@ export async function listRules(db: Db, venueId: string): Promise<AlertRule[]> {
   return rows.map(toRule);
 }
 
-/** Orders of a venue that are still new, older than the cutoff and not alerted yet. */
-export async function findLateOrders(db: Db, venueId: string, cutoff: Date): Promise<LateOrder[]> {
+/** Changes the rules it names. Their roles stay. */
+export async function updateRules(db: Db, venueId: string, rules: AlertRulesInput['rules']): Promise<void> {
+  for (const rule of rules) {
+    await db.query(
+      'UPDATE staff_alert_rules SET threshold_min = ?, enabled = ? WHERE venue_id = ? AND event = ? AND channel = ?',
+      [rule.threshold_min, rule.enabled, venueId, rule.event, rule.channel],
+    );
+  }
+}
+
+export async function findQuietHours(db: Db, venueId: string): Promise<QuietHours | null> {
+  const [rows] = await db.query<RowDataPacket[]>(
+    'SELECT from_time, to_time FROM alert_quiet_hours WHERE venue_id = ?',
+    [venueId],
+  );
+  return rows[0] ? { from: String(rows[0]['from_time']), to: String(rows[0]['to_time']) } : null;
+}
+
+export async function saveQuietHours(db: Db, venueId: string, quiet: QuietHours | null): Promise<void> {
+  if (!quiet) {
+    await db.query('DELETE FROM alert_quiet_hours WHERE venue_id = ?', [venueId]);
+    return;
+  }
+  await db.query(
+    `INSERT INTO alert_quiet_hours (venue_id, from_time, to_time) VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE from_time = VALUES(from_time), to_time = VALUES(to_time)`,
+    [venueId, quiet.from, quiet.to],
+  );
+}
+
+const LATE_COLUMN: Record<AlertChannel, string> = { sound: 'late_alerted_at', push: 'late_pushed_at' };
+
+/** Orders of a venue that are still new, older than the cutoff and not alerted yet on this channel. */
+export async function findLateOrders(
+  db: Db,
+  venueId: string,
+  cutoff: Date,
+  channel: AlertChannel,
+): Promise<LateOrder[]> {
   const [rows] = await db.query<RowDataPacket[]>(
     `SELECT order_id, order_number, created_at FROM order_tracking
-     WHERE venue_id = ? AND status = 'new' AND late_alerted_at IS NULL AND created_at <= ?
+     WHERE venue_id = ? AND status = 'new' AND ${LATE_COLUMN[channel]} IS NULL AND created_at <= ?
      ORDER BY created_at LIMIT 50`,
     [venueId, cutoff],
   );
@@ -65,10 +108,11 @@ export async function findLateOrders(db: Db, venueId: string, cutoff: Date): Pro
   }));
 }
 
-/** Marks an order as alerted if it is still new and not alerted. Returns false when another run or a status change got there first. */
-export async function markLateAlerted(tx: PoolConnection, orderId: string, at: Date): Promise<boolean> {
-  const [result] = await tx.query<import('mysql2').ResultSetHeader>(
-    "UPDATE order_tracking SET late_alerted_at = ? WHERE order_id = ? AND status = 'new' AND late_alerted_at IS NULL",
+/** Marks an order as alerted on a channel if it is still new and not alerted. Returns false when another run or a status change got there first. */
+export async function markLateAlerted(db: Db, orderId: string, at: Date, channel: AlertChannel): Promise<boolean> {
+  const [result] = await db.query<ResultSetHeader>(
+    `UPDATE order_tracking SET ${LATE_COLUMN[channel]} = ?
+     WHERE order_id = ? AND status = 'new' AND ${LATE_COLUMN[channel]} IS NULL`,
     [at, orderId],
   );
   return result.affectedRows === 1;

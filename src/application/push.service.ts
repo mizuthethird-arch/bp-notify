@@ -1,13 +1,17 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { AppError, type DbPool } from '@barpraza/service-kit';
+import { alertPayload, type StaffAlert } from '../domain/alerts.js';
 import { guestExpiresAt, isAllowedEndpoint, readyPayload, type SubscribeInput } from '../domain/push.js';
 import {
   deleteSubscription,
   deleteSubscriptions,
   findOrderTracking,
+  deleteStaffSubscriptions,
   findReadySubscriptions,
+  findStaffSubscriptions,
   purgePush,
   saveSubscription,
+  type ReadySubscription,
 } from '../infrastructure/push.repository.js';
 import type { PushSender } from '../ports/push.js';
 
@@ -23,7 +27,7 @@ export interface PushServiceDeps {
 /** The signed-in person behind a subscription request. Empty for a guest. */
 export interface PushIdentity {
   customerId?: string;
-  staffId?: string;
+  staff?: { userId: string; staffId: string; role: string };
 }
 
 const sameHash = (stored: string, token: string): boolean => {
@@ -47,9 +51,28 @@ export function createPushService(deps: PushServiceDeps) {
       }
       return { scope: tracking.orderId, expiresAt: guestExpiresAt(tracking.pickupAt) };
     }
-    const person = input.kind === 'customer' ? identity.customerId : identity.staffId;
+    const person = input.kind === 'customer' ? identity.customerId : identity.staff?.userId;
     if (!person) throw new AppError('session_expired', 'Session expired');
     return { scope: person, expiresAt: null };
+  }
+
+  /** Sends to each device and drops the ones the push service forgot. */
+  async function sendTo(
+    devices: ReadySubscription[],
+    payloadOf: (device: ReadySubscription) => string,
+  ): Promise<{ sent: number; removed: number }> {
+    const gone: string[] = [];
+    let sent = 0;
+    for (const device of devices) {
+      try {
+        if ((await deps.sender.send(device, payloadOf(device))) === 'gone') gone.push(device.id);
+        else sent += 1;
+      } catch (error) {
+        deps.onError?.(error);
+      }
+    }
+    await deleteSubscriptions(deps.pool, gone);
+    return { sent, removed: gone.length };
   }
 
   return {
@@ -66,6 +89,7 @@ export function createPushService(deps: PushServiceDeps) {
         locale: input.locale,
         target: { endpoint: input.subscription.endpoint, ...input.subscription.keys },
         expiresAt,
+        staff: input.kind === 'staff' ? (identity.staff ?? null) : null,
       });
       return { id, expires_at: expiresAt?.toISOString() ?? null };
     },
@@ -80,19 +104,18 @@ export function createPushService(deps: PushServiceDeps) {
       const tracking = await findOrderTracking(deps.pool, orderId);
       if (!tracking) return { sent: 0, removed: 0 };
       const devices = await findReadySubscriptions(deps.pool, orderId, tracking.customerId, now());
-      const gone: string[] = [];
-      let sent = 0;
-      for (const device of devices) {
-        const payload = readyPayload({ locale: device.locale, orderNumber: tracking.orderNumber, orderId });
-        try {
-          if ((await deps.sender.send(device, payload)) === 'gone') gone.push(device.id);
-          else sent += 1;
-        } catch (error) {
-          deps.onError?.(error);
-        }
-      }
-      await deleteSubscriptions(deps.pool, gone);
-      return { sent, removed: gone.length };
+      return sendTo(devices, ({ locale }) => readyPayload({ locale, orderNumber: tracking.orderNumber, orderId }));
+    },
+
+    /** Pushes an alert to every device of the staff with one of these roles. */
+    async notifyStaff(roles: readonly string[], alert: StaffAlert): Promise<{ sent: number; removed: number }> {
+      const devices = await findStaffSubscriptions(deps.pool, deps.venueId, roles);
+      return sendTo(devices, ({ locale }) => alertPayload(alert, locale));
+    },
+
+    /** Forgets the devices of a person who left or changed role. They subscribe again from the panel. */
+    async forgetStaff(staffId: string): Promise<void> {
+      await deleteStaffSubscriptions(deps.pool, staffId);
     },
 
     /** Deletes expired devices and old tracking rows. */

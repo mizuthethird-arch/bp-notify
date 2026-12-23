@@ -3,6 +3,7 @@ import { createBroker, createLogger, runMigrations, type Broker } from '@barpraz
 import { startMysql, type MysqlHandle, type RabbitHandle, type TestDatabase } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAlertService, type AlertService } from '../src/application/alerts.service.js';
 import { createPushService } from '../src/application/push.service.js';
 import { startNotifyConsumer } from '../src/consumers/notify.consumer.js';
 import { defaultAllowedOrigins } from '../src/domain/push.js';
@@ -12,6 +13,7 @@ let mysql: MysqlHandle;
 let rabbit: RabbitHandle;
 let db: TestDatabase;
 let broker: Broker;
+let alerts: AlertService;
 let stopConsumer: (() => Promise<void>) | undefined;
 const sender = { send: vi.fn().mockResolvedValue('sent') };
 const token = 'e'.repeat(32);
@@ -68,18 +70,21 @@ beforeAll(async () => {
   db = await mysql.createDatabase();
   await runMigrations(db.pool, 'migrations');
   broker = createBroker(rabbit.url, { declareExchanges: true });
+  const pushService = createPushService({
+    pool: db.pool,
+    sender,
+    venueId: 'venue-1',
+    allowedOrigins: defaultAllowedOrigins('real'),
+  });
+  alerts = createAlertService({ pool: db.pool, venueId: 'venue-1', push: pushService });
   const consumer = await startNotifyConsumer({
     broker,
     pool: db.pool,
     logger: createLogger('silent'),
     mailSender: { send: mail },
     venueId: 'venue-1',
-    pushService: createPushService({
-      pool: db.pool,
-      sender,
-      venueId: 'venue-1',
-      allowedOrigins: defaultAllowedOrigins('real'),
-    }),
+    pushService,
+    alertService: alerts,
   });
   stopConsumer = consumer.stop;
 });
@@ -149,5 +154,71 @@ describe('web push from order events', () => {
       expect(await count('push_subscriptions')).toBe(0);
       expect(await count('order_tracking')).toBe(0);
     });
+  });
+});
+
+describe('alerts on the phones of staff', () => {
+  const addPhone = (staffId: string) =>
+    db.pool.query(
+      `INSERT INTO push_subscriptions
+         (id, venue_id, kind, scope, locale, endpoint, endpoint_hash, p256dh, auth, staff_id, staff_role)
+       VALUES (UUID(), 'venue-1', 'staff', ?, 'es', 'https://fcm.googleapis.com/s', SHA2(?, 256), 'p', 'a', ?, 'owner')`,
+      [staffId, staffId, staffId],
+    );
+  const audit = (action: string, staffId: string, data: Record<string, string> = {}) =>
+    envelope('audit.entry', 'identity', {
+      actor_kind: 'staff',
+      actor_id: 'owner-1',
+      action,
+      entity: 'staff',
+      entity_id: staffId,
+      data,
+      ip_hash: null,
+      request_id: null,
+    });
+  const phones = async () => {
+    const [rows] = await db.pool.query<RowDataPacket[]>('SELECT staff_id FROM push_subscriptions ORDER BY staff_id');
+    return rows.map((row) => row['staff_id'] as string);
+  };
+
+  it.each([
+    [
+      envelope('stock.low', 'inventory', { stock_item_id: 'st-1', on_hand: '2', min_level: '5' }),
+      { body: 'Poco stock: quedan 2 y el mínimo es 5', url: '/stock' },
+    ],
+    [
+      envelope('print.failed', 'hardware', { job_id: 'j-1', printer_id: 'pr-1', error: 'timeout' }),
+      { body: 'Una impresora no responde', url: '/ajustes/impresoras' },
+    ],
+    [
+      envelope('customer.erasure_requested', 'customers', {
+        customer_id: 'cus-9',
+        request_id: 'req-1',
+        due_at: '2027-01-20T23:30:00.000Z',
+        order_ids: [],
+      }),
+      { body: 'Un cliente pide borrar sus datos. Plazo: 21/1/2027', url: '/clientes' },
+    ],
+    [created('ord-9'), { body: 'Pedido nuevo #45', url: '/console' }],
+  ])('pushes an event whose rule is on', async (event, expected) => {
+    await addPhone('st-owner');
+    const event_name = event.type as 'stock.low';
+    await alerts.save({
+      rules: [{ event: event_name, channel: 'push', threshold_min: 0, enabled: true }],
+      quiet_hours: null,
+    });
+    await publish(event);
+    await vi.waitFor(() => expect(sender.send).toHaveBeenCalledTimes(1));
+    const payload = JSON.parse(sender.send.mock.calls[0]?.[1] as string) as object;
+    expect(payload).toMatchObject({ title: 'Bar Praza', ...expected });
+  });
+
+  it('forgets the phones of who left, was turned off or changed role, and of nobody else', async () => {
+    for (const staffId of ['gone', 'off', 'renamed', 'stays']) await addPhone(staffId);
+    await publish(audit('staff.pin_set', 'stays'));
+    await publish(audit('staff.updated', 'renamed', { changedFields: 'display_name' }));
+    await publish(audit('staff.updated', 'off', { changedFields: 'role_id,is_active' }));
+    await publish(audit('staff.removed', 'gone'));
+    await vi.waitFor(async () => expect(await phones()).toEqual(['renamed', 'stays']));
   });
 });

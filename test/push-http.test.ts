@@ -55,8 +55,13 @@ beforeAll(async () => {
     db.pool,
     createLogger('silent'),
     broker,
-    { service, auth, vapidPublicKey: 'BPublicKey', allowedOrigins: [ORIGIN] },
-    { service: createAlertService({ pool: db.pool, venueId: 'venue-1' }), auth },
+    { service, auth, vapidPublicKey: 'BPublicKey', staffCookie: 'bp_staff', allowedOrigins: [ORIGIN] },
+    {
+      service: createAlertService({ pool: db.pool, venueId: 'venue-1', push: service }),
+      auth,
+      allowedOrigins: [ORIGIN],
+      csrfCookie: 'bp_csrf',
+    },
     { service: { send: () => Promise.resolve(null) }, auth },
   );
 });

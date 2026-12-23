@@ -1,6 +1,8 @@
 import { AppError, type createAuth } from '@barpraza/service-kit';
+import type { StaffIdentity } from '@barpraza/service-kit';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
+import { staffIdOf } from './staff-id.js';
 import type { PushIdentity, PushService } from '../application/push.service.js';
 import { subscribeSchema } from '../domain/push.js';
 
@@ -8,6 +10,7 @@ export interface PushRoutesDeps {
   service: PushService;
   auth: Pick<ReturnType<typeof createAuth>, 'requireStaff' | 'requireCustomer'>;
   vapidPublicKey: string;
+  staffCookie: string;
   /** Origins of the apps that may subscribe a signed-in person. */
   allowedOrigins: readonly string[];
 }
@@ -32,7 +35,8 @@ export function registerPushRoutes(app: Express, deps: PushRoutesDeps): void {
       return { customerId: (res.locals['customer'] as { userId: string }).userId };
     }
     await runGuard(requireStaff, req, res);
-    return { staffId: (res.locals['staff'] as { userId: string }).userId };
+    const { userId, role } = res.locals['staff'] as StaffIdentity;
+    return { staff: { userId, role, staffId: staffIdOf(req, deps.staffCookie, userId) } };
   }
 
   app.get('/api/v1/push/vapid-key', (_req, res) => {
