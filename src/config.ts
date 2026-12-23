@@ -26,6 +26,8 @@ export function loadNotifyConfig(source: EnvSource = process.env) {
       MAIL_SMTP_HOST: z.string().min(1).default('mailpit'),
       MAIL_SMTP_PORT: z.coerce.number().int().positive().default(1025),
       MAIL_FROM: z.string().min(1).default('no-reply@barpraza.gal'),
+      WHATSAPP_URL: z.url().default('http://wiremock:8080/sms-whatsapp/whatsapp/v21.0/dev-phone-id'),
+      WHATSAPP_TOKEN: z.string().min(1).default('dev'),
       RECIPIENT_HASH_SALT: z.string().default('bp-notify'),
       RETRY_POLL_MS: z.coerce.number().int().positive().default(30_000),
       CONTACT_RETENTION_DAYS: z.coerce.number().int().positive().default(90),

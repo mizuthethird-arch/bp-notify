@@ -1,0 +1,38 @@
+import { AppError, type createAuth } from '@barpraza/service-kit';
+import type { Express, NextFunction, Request, Response } from 'express';
+import { z } from 'zod';
+import type { createSupplierMessagesService } from '../application/supplier-messages.service.js';
+
+export interface MessageRoutesDeps {
+  service: ReturnType<typeof createSupplierMessagesService>;
+  auth: Pick<ReturnType<typeof createAuth>, 'requireService'>;
+}
+
+const rest = { subject: z.string().min(1).max(200), text: z.string().min(1).max(20_000) };
+const messageSchema = z.discriminatedUnion('channel', [
+  z.strictObject({ channel: z.literal('email'), to: z.email().max(254), ...rest }),
+  z.strictObject({ channel: z.literal('whatsapp'), to: z.string().regex(/^\+?[0-9 ]{9,20}$/), ...rest }),
+]);
+
+/** /internal/* is for services on the compose network only: a request that carries a browser cookie is refused. */
+function refuseCookies(req: Request, _res: Response, next: NextFunction): void {
+  if (req.headers.cookie) throw new AppError('forbidden', 'Forbidden');
+  next();
+}
+
+/** Registers POST /internal/messages: another service sends a message to a supplier (messages.send). */
+export function registerMessageRoutes(app: Express, { service, auth }: MessageRoutesDeps): void {
+  app.post('/internal/messages', refuseCookies, auth.requireService('messages.send'), async (req, res) => {
+    const body = messageSchema.safeParse(req.body);
+    if (!body.success) {
+      const message = 'channel is email or whatsapp, with to, subject and text';
+      return void res.status(422).json({ error: { code: 'validation_error', message } });
+    }
+    const sent = await service.send(body.data);
+    if (sent === null) {
+      const message = 'The message could not be sent';
+      return void res.status(502).json({ error: { code: 'send_failed', message } });
+    }
+    res.json(sent);
+  });
+}

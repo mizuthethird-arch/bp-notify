@@ -8,11 +8,13 @@ import {
 } from '@barpraza/service-kit';
 import { readFileSync } from 'node:fs';
 import { createMailSender } from './adapters/providers/mail-provider.js';
+import { createWhatsappSender } from './adapters/providers/whatsapp-cloud.js';
 import { createWebPushSender } from './adapters/providers/web-push-sender.js';
 import { buildApp } from './app.js';
 import { createAlertService } from './application/alerts.service.js';
 import { createNotifyService } from './application/notify.service.js';
 import { createPushService } from './application/push.service.js';
+import { createSupplierMessagesService } from './application/supplier-messages.service.js';
 import { createRetryWorker } from './application/retry.worker.js';
 import { loadNotifyConfig } from './config.js';
 import { startNotifyConsumer } from './consumers/notify.consumer.js';
@@ -46,6 +48,14 @@ const notifyService = createNotifyService({
 });
 
 const alertService = createAlertService({ pool, venueId: config.VENUE_ID });
+
+const supplierMessages = createSupplierMessagesService({
+  pool,
+  mailSender,
+  whatsappSender: createWhatsappSender({ url: config.WHATSAPP_URL, token: config.WHATSAPP_TOKEN }),
+  venueId: config.VENUE_ID,
+  recipientSalt: config.RECIPIENT_HASH_SALT,
+});
 
 const relay = createRelay({
   pool,
@@ -95,6 +105,7 @@ const server = buildApp(
     allowedOrigins: config.CSRF_ALLOWED_ORIGINS,
   },
   { service: alertService, auth },
+  { service: supplierMessages, auth },
 ).listen(config.PORT, () => {
   logger.info({ port: config.PORT }, 'listening');
 });

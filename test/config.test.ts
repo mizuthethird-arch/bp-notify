@@ -24,6 +24,7 @@ describe('loadNotifyConfig', () => {
     expect(config.PROVIDER_MAIL).toBe('mock');
     expect(config.MAIL_SMTP_HOST).toBe('mailpit');
     expect(config.MAIL_SMTP_PORT).toBe(1025);
+    expect(config.WHATSAPP_URL).toBe('http://wiremock:8080/sms-whatsapp/whatsapp/v21.0/dev-phone-id');
     expect(config.MAIL_FROM).toBe('no-reply@barpraza.gal');
     expect(config.VENUE_ID).toBe('11111111-1111-1111-1111-111111111111');
     expect(config.PROVIDER_WEBPUSH).toBe('mock');
