@@ -42,6 +42,7 @@ export function loadNotifyConfig(source: EnvSource = process.env) {
       RECIPIENT_HASH_SALT: z.string().default('bp-notify'),
       RETRY_POLL_MS: z.coerce.number().int().positive().default(30_000),
       CONTACT_RETENTION_DAYS: z.coerce.number().int().positive().default(90),
+      RETENTION: z.enum(['on', 'off']).default('off'),
     },
     source,
   );

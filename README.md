@@ -22,16 +22,17 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
 
 ## Environment Variables
 
-| Variable                 | Default                                | Description                                  |
-| ------------------------ | -------------------------------------- | -------------------------------------------- |
-| `VENUE_ID`               | `11111111-1111-1111-1111-111111111111` | Venue identifier                             |
-| `PROVIDER_MAIL`          | `mock`                                 | Mail provider mode (`mock` \| `real`)        |
-| `MAIL_SMTP_HOST`         | `mailpit`                              | SMTP host                                    |
-| `MAIL_SMTP_PORT`         | `1025`                                 | SMTP port                                    |
-| `MAIL_FROM`              | `no-reply@barpraza.gal`                | Sender address                               |
-| `RECIPIENT_HASH_SALT`    | `bp-notify`                            | Salt for SHA-256 recipient hashing           |
-| `RETRY_POLL_MS`          | `30000`                                | Retry worker poll interval (ms)              |
-| `CONTACT_RETENTION_DAYS` | `90`                                   | Days before `order_contacts` rows are purged |
+| Variable                 | Default                                | Description                                                       |
+| ------------------------ | -------------------------------------- | ----------------------------------------------------------------- |
+| `VENUE_ID`               | `11111111-1111-1111-1111-111111111111` | Venue identifier                                                  |
+| `PROVIDER_MAIL`          | `mock`                                 | Mail provider mode (`mock` \| `real`)                             |
+| `MAIL_SMTP_HOST`         | `mailpit`                              | SMTP host                                                         |
+| `MAIL_SMTP_PORT`         | `1025`                                 | SMTP port                                                         |
+| `MAIL_FROM`              | `no-reply@barpraza.gal`                | Sender address                                                    |
+| `RECIPIENT_HASH_SALT`    | `bp-notify`                            | Salt for SHA-256 recipient hashing                                |
+| `RETRY_POLL_MS`          | `30000`                                | Retry worker poll interval (ms)                                   |
+| `CONTACT_RETENTION_DAYS` | `90`                                   | Days before `order_contacts` rows and the delivery log are purged |
+| `RETENTION`              | `off`                                  | `on` deletes old entries of the delivery log once a day           |
 
 ## Mail port
 
