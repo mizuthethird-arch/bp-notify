@@ -551,5 +551,9 @@ describe('delivery, SMTP mail sender, and retries', () => {
     expect(JSON.stringify(nRows)).not.toContain('secret-xyz');
     const [cRows] = await db.pool.query<RowDataPacket[]>("SELECT * FROM order_contacts WHERE customer_id = 'cust-del'");
     expect(cRows).toHaveLength(0);
+    const [replies] = await db.pool.query<RowDataPacket[]>("SELECT payload FROM outbox WHERE type = 'erasure.done'");
+    expect(replies.map((row) => (row['payload'] as { data: object }).data)).toEqual([
+      { request_id: 'req-del', service: 'notify' },
+    ]);
   });
 });

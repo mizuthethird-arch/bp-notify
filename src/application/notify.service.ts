@@ -218,6 +218,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
         await deleteOrderContactsByCustomer(tx, event.data.customer_id);
         await deletePushByCustomer(tx, event.data.customer_id);
       }
+      await outbox.enqueue(tx, 'erasure.done', { request_id: event.data.request_id, service: 'notify' });
       return null;
     }
 
