@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createBroker, createLogger, runMigrations, type Broker } from '@barpraza/service-kit';
-import { startMysql, type MysqlHandle, type RabbitHandle, type TestDatabase } from '@barpraza/testing';
+import {
+  expectEventMatches,
+  startMysql,
+  type MysqlHandle,
+  type RabbitHandle,
+  type TestDatabase,
+} from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAlertService, type AlertService } from '../src/application/alerts.service.js';
@@ -30,6 +36,7 @@ const envelope = (type: string, producer: string, data: Record<string, unknown>)
 });
 
 async function publish(event: { id: string; type: string }) {
+  expectEventMatches(event, event.type);
   const ch = await broker.confirmChannel();
   ch.publish('bp.events', event.type, Buffer.from(JSON.stringify(event)), {
     persistent: true,

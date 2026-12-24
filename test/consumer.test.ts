@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { createBroker, createLogger, runMigrations, type Broker } from '@barpraza/service-kit';
-import { startMysql, startRabbit, type MysqlHandle, type RabbitHandle, type TestDatabase } from '@barpraza/testing';
+import {
+  expectEventMatches,
+  startMysql,
+  startRabbit,
+  type MysqlHandle,
+  type RabbitHandle,
+  type TestDatabase,
+} from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NOTIFY_QUEUE, startNotifyConsumer } from '../src/consumers/notify.consumer.js';
@@ -32,6 +39,7 @@ function envelope<T extends Record<string, unknown>>(type: string, producer: str
 }
 
 async function publishEvent(event: { id: string; type: string }) {
+  expectEventMatches(event, event.type);
   const ch = await broker.confirmChannel();
   ch.publish('bp.events', event.type, Buffer.from(JSON.stringify(event)), {
     persistent: true,

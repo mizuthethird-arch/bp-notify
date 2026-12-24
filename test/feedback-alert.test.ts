@@ -7,7 +7,14 @@ import {
   type Broker,
   type Consumer,
 } from '@barpraza/service-kit';
-import { startMysql, startRabbit, type MysqlHandle, type RabbitHandle, type TestDatabase } from '@barpraza/testing';
+import {
+  expectEventMatches,
+  startMysql,
+  startRabbit,
+  type MysqlHandle,
+  type RabbitHandle,
+  type TestDatabase,
+} from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNotifyService } from '../src/application/notify.service.js';
@@ -38,6 +45,7 @@ async function raised(): Promise<Array<{ venue_id: string; data: Record<string, 
 }
 
 async function publish(event: { id: string; type: string }): Promise<void> {
+  expectEventMatches(event, event.type);
   const channel = await broker.confirmChannel();
   channel.publish('bp.events', event.type, Buffer.from(JSON.stringify(event)), {
     persistent: true,
