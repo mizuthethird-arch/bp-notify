@@ -1,9 +1,18 @@
+/** An image inside the mail, which its HTML shows with `cid:<cid>`. */
+export interface InlineImage {
+  cid: string;
+  filename: string;
+  contentType: string;
+  base64: string;
+}
+
 /** Outgoing email message passed to the mail provider port. */
 export interface MailMessage {
   to: string;
   subject: string;
   html: string;
   text: string;
+  images?: InlineImage[];
 }
 
 /** Result returned by a mail provider after accepting a message. */

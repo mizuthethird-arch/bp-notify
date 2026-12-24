@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createConnection, type Socket } from 'node:net';
-import type { MailMessage, MailSender, MailSendResult } from '../../ports/mail.js';
+import type { InlineImage, MailMessage, MailSender, MailSendResult } from '../../ports/mail.js';
 
 export interface SmtpMailConfig {
   host: string;
@@ -51,6 +51,45 @@ function dotStuff(body: string): string {
   return body.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
 }
 
+/** Header text on one line, encoded when it has letters outside ASCII. */
+function headerText(value: string): string {
+  const line = value.replace(/[\r\n]+/g, ' ');
+  // eslint-disable-next-line no-control-regex
+  if (/^[\x00-\x7f]*$/.test(line)) return line;
+  const words: string[] = [];
+  for (const letter of line) {
+    const word = (words.at(-1) ?? '') + letter;
+    if (words.length === 0 || Buffer.byteLength(word) > 45) words.push(letter);
+    else words[words.length - 1] = word;
+  }
+  return words.map((word) => `=?UTF-8?B?${Buffer.from(word).toString('base64')}?=`).join('\r\n ');
+}
+
+function htmlPart(html: string): string[] {
+  return ['Content-Type: text/html; charset=utf-8', '', html];
+}
+
+/** The HTML with the images it shows. */
+function relatedPart(html: string, images: InlineImage[]): string[] {
+  const boundary = `bp-${randomBytes(16).toString('hex')}`;
+  return [
+    `Content-Type: multipart/related; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    ...htmlPart(html),
+    ...images.flatMap((image) => [
+      `--${boundary}`,
+      `Content-Type: ${image.contentType}`,
+      'Content-Transfer-Encoding: base64',
+      `Content-ID: <${image.cid}>`,
+      `Content-Disposition: inline; filename="${image.filename}"`,
+      '',
+      image.base64.replace(/.{76}/g, '$&\r\n'),
+    ]),
+    `--${boundary}--`,
+  ];
+}
+
 /** Creates an SMTP mail sender targeting Mailpit in mock mode or an SMTP relay in real mode. */
 export function createSmtpMailSender(config: SmtpMailConfig): MailSender {
   return {
@@ -70,7 +109,7 @@ export function createSmtpMailSender(config: SmtpMailConfig): MailSender {
         const raw = [
           `From: ${sanitizeAddress(config.from)}`,
           `To: ${sanitizeAddress(message.to)}`,
-          `Subject: ${message.subject.replace(/[\r\n]+/g, ' ')}`,
+          `Subject: ${headerText(message.subject)}`,
           'MIME-Version: 1.0',
           `Content-Type: multipart/alternative; boundary="${boundary}"`,
           '',
@@ -79,9 +118,7 @@ export function createSmtpMailSender(config: SmtpMailConfig): MailSender {
           '',
           message.text,
           `--${boundary}`,
-          'Content-Type: text/html; charset=utf-8',
-          '',
-          message.html,
+          ...(message.images ? relatedPart(message.html, message.images) : htmlPart(message.html)),
           `--${boundary}--`,
         ].join('\r\n');
 

@@ -18,6 +18,7 @@ export const NOTIFY_BINDINGS = [
   'feedback.received',
   'stock.low',
   'print.failed',
+  'reservation.created',
   'audit.entry',
 ];
 

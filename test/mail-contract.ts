@@ -49,6 +49,19 @@ export function describeMailContract(name: string, start: () => Promise<MailCont
       expect(all).not.toMatch(/^Bcc:/m);
     });
 
+    it('delivers a subject with accents and the images the html shows', async () => {
+      const image = { cid: 'logo', filename: 'logo.png', contentType: 'image/png', base64: 'QUJD'.repeat(40) };
+      const subject = 'Tu código para entrar a Bar Praza, con un asunto largo de más de una línea';
+      await target.sender.send({ ...message, subject, images: [image] });
+      const all = (await target.delivered()).join('\n');
+      const words = [...all.matchAll(/=\?UTF-8\?B\?([^?]+)\?=/g)].map((word) => Buffer.from(String(word[1]), 'base64'));
+      expect(Buffer.concat(words).toString()).toBe(subject);
+      expect(all).toContain('Content-ID: <logo>');
+      expect(all).toContain('QUJD'.repeat(19));
+      expect(all).not.toContain('QUJD'.repeat(20));
+      expect(all).toContain('<p>html-body-45</p>');
+    });
+
     it('fails with a short code and no address when the recipient is refused', async () => {
       if (!target.rejectedAddress) return;
       const failure = await target.sender.send({ ...message, to: target.rejectedAddress }).catch((e: Error) => e);

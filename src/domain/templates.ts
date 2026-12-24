@@ -19,7 +19,7 @@ export interface RenderedTemplate {
   text: string;
 }
 
-function interpolate(text: string, variables: Record<string, string>, escape: boolean): string {
+export function interpolate(text: string, variables: Record<string, string>, escape: boolean): string {
   return text.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => {
     const raw = variables[name] ?? '';
     return escape ? escapeHtml(raw) : raw;

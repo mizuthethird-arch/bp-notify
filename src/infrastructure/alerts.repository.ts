@@ -36,14 +36,23 @@ const toRule = (row: RuleRow): AlertRule => ({
   enabled: row.enabled === 1,
 });
 
-/** Creates the default rules of a venue that has none yet. Rules it already has are left as they are. */
-export async function ensureDefaultRules(db: Db, venueId: string): Promise<void> {
-  for (const rule of DEFAULT_ALERT_RULES) {
-    await db.query(
-      `INSERT IGNORE INTO staff_alert_rules (id, venue_id, event, channel, threshold_min, roles, enabled)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [randomUUID(), venueId, rule.event, rule.channel, rule.threshold_min, JSON.stringify(rule.roles), rule.enabled],
-    );
+const isDeadlock = (error: unknown): boolean => (error as { code?: string }).code === 'ER_LOCK_DEADLOCK';
+
+/** Creates the default rules a venue does not have yet. Two workers may do it at once, so a deadlock starts it again. */
+export async function ensureDefaultRules(db: DbPool, venueId: string): Promise<void> {
+  const existing = new Set((await listRules(db, venueId)).map((rule) => `${rule.event} ${rule.channel}`));
+  const missing = DEFAULT_ALERT_RULES.filter((rule) => !existing.has(`${rule.event} ${rule.channel}`));
+  try {
+    for (const rule of missing) {
+      await db.query(
+        `INSERT IGNORE INTO staff_alert_rules (id, venue_id, event, channel, threshold_min, roles, enabled)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [randomUUID(), venueId, rule.event, rule.channel, rule.threshold_min, JSON.stringify(rule.roles), rule.enabled],
+      );
+    }
+  } catch (error) {
+    if (!isDeadlock(error)) throw error;
+    await ensureDefaultRules(db, venueId);
   }
 }
 

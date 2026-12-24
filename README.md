@@ -12,6 +12,8 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
   - `customer.erasure_requested` (deletes `notifications`, `customer_consents`, and `order_contacts` for the customer)
   - `customer.export_ready` (sends `data_export` without storing or logging `export_url`)
   - `order.created` and `order.status_changed` with a phone also queue the messages described in "WhatsApp and SMS"
+  - `order.collected` (sends the receipt `order_receipt` when the order has an email)
+  - `reservation.created` (pushes to the phones of the owner)
   - `feedback.received` (raises `alert.raised` of kind `low_rating` for the owner when the rating is 2 or less)
 - **Produced (outbox)**:
   - `whatsapp.message_received` (a customer wrote on WhatsApp; bp-channels keeps the conversation)
@@ -54,6 +56,22 @@ Notification service for Bar Praza. Renders `es`/`gl` templates, sends customer 
 
 Each secret can come from a file with `_FILE`. Outside the 24 hours after a customer writes, the real WhatsApp only accepts approved templates: set them up at go-live.
 
+## Messages for other services
+
+`POST /internal/notifications` (scope `notifications.send`) sends one message at once: `{ template, channel, to, locale, variables }`. The texts live in `src/domain/message-texts.ts`, in Spanish and Galician, and every mail has the Bar Praza frame. The log keeps the template, a hash of the address and the result, never the variables. It is not tried again: the caller decides.
+
+| Template                                                              | Channels         | Variables                                 |
+| --------------------------------------------------------------------- | ---------------- | ----------------------------------------- |
+| `staff_magic_link`                                                    | email            | `code` (6 digits)                         |
+| `staff_invitation`, `staff_password_reset`, `customer_password_reset` | email            | `link`                                    |
+| `customer_email_change`, `customer_account_exists`, `data_export`     | email            | `link`                                    |
+| `staff_password_changed`                                              | email            |                                           |
+| `order_receipt`                                                       | email            | `orderNumber`, `total`                    |
+| `invoice_copy`                                                        | email            | `number`, `link`                          |
+| `gift_card`                                                           | email            | `code`, `amount`, `expires_on`, `message` |
+| `reservation_confirmed`, `reservation_cancelled`                      | email, SMS       | `name`, `date`, `time`, `party_size`      |
+| `waitlist_reopened`                                                   | email, SMS, push | `url`                                     |
+
 ## Alert rules
 
 `GET /api/v1/alert-rules` (needs `settings.manage`) returns the rules of the venue and creates the defaults on first read: `order.created` sound, `order.late` sound after 10 minutes, `stock.low` push (off). Notify keeps the status of each order in `order_tracking`; the retry worker tick raises one `alert.raised` for each order that is still `new` past the threshold. An order that moved on, was cancelled or collected, or was already alerted raises nothing. Editing the rules comes with **T238**.
@@ -66,6 +84,5 @@ sh scripts/docker-test.sh "pnpm coverage"
 
 ## Open Points
 
-- Staff invitation emails (`staff.invited`) remain in `bp-identity` until **T240**.
 - Editing alert rules and push for low stock come with **T238**.
 - The real mail relay is chosen later; `PROVIDER_MAIL=real` already sends through `MAIL_SMTP_HOST` and refuses the Mailpit default.

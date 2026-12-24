@@ -13,6 +13,7 @@ import { createWebPushSender } from './adapters/providers/web-push-sender.js';
 import { createTwilioSender } from './adapters/providers/twilio-sms.js';
 import { buildApp } from './app.js';
 import { createAlertService } from './application/alerts.service.js';
+import { createDirectMessagesService } from './application/direct-messages.service.js';
 import { createNotifyService } from './application/notify.service.js';
 import { createOrderMessagesService } from './application/order-messages.service.js';
 import { createProviderWebhooksService } from './application/provider-webhooks.service.js';
@@ -57,17 +58,19 @@ const pushService = createPushService({
   onError: (error) => logger.error(safeErrorMeta(error), 'push send failed'),
 });
 
+const smsSender = createTwilioSender({
+  url: config.SMS_URL,
+  accountSid: config.SMS_ACCOUNT_SID,
+  authToken: config.SMS_AUTH_TOKEN,
+  from: config.SMS_FROM,
+  webhooksUrl: config.PUBLIC_WEBHOOKS_URL,
+});
+
 const notifyService = createNotifyService({
   pool,
   mailSender,
   whatsappSender,
-  smsSender: createTwilioSender({
-    url: config.SMS_URL,
-    accountSid: config.SMS_ACCOUNT_SID,
-    authToken: config.SMS_AUTH_TOKEN,
-    from: config.SMS_FROM,
-    webhooksUrl: config.PUBLIC_WEBHOOKS_URL,
-  }),
+  smsSender,
   isEnabled,
   venueId: config.VENUE_ID,
   recipientSalt: config.RECIPIENT_HASH_SALT,
@@ -135,6 +138,14 @@ const server = buildApp(
   {
     service: supplierMessages,
     reviews: createReviewMessagesService({ pool, mailSender, recipientSalt: config.RECIPIENT_HASH_SALT }),
+    direct: createDirectMessagesService({
+      pool,
+      mailSender,
+      smsSender,
+      push: pushService,
+      venueId: config.VENUE_ID,
+      recipientSalt: config.RECIPIENT_HASH_SALT,
+    }),
     auth,
   },
   {

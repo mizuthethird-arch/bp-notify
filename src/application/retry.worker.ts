@@ -1,12 +1,11 @@
 import { createOutbox, withTransaction, type DbPool } from '@barpraza/service-kit';
-import { renderTemplate } from '../domain/templates.js';
 import { findOrderContact, purgeOldOrderContacts } from '../infrastructure/contacts.repository.js';
 import {
   claimDueNotifications,
   markNotificationFailed,
   type DueNotificationRow,
 } from '../infrastructure/notifications.repository.js';
-import { findTemplate } from '../infrastructure/templates.repository.js';
+import { renderStored } from '../infrastructure/templates.repository.js';
 import type { DeliveryInput, createNotifyService } from './notify.service.js';
 import type { AlertService } from './alerts.service.js';
 import type { PushService } from './push.service.js';
@@ -41,29 +40,23 @@ export function createRetryWorker(options: RetryWorkerOptions) {
   }
 
   async function buildJob(row: DueNotificationRow): Promise<DeliveryInput | null> {
-    const template = await findTemplate(options.pool, row.template, row.channel, row.locale);
-    if (!template) return failRow(row, 'template_missing');
-
     const vars = row.variables;
+    const rendered = await renderStored(options.pool, row.template, row.channel, row.locale, vars ?? {});
+    if (!rendered) return failRow(row, 'template_missing');
+
     if (!vars?.orderId) return failRow(row, 'not_retryable');
 
     const contact = await findOrderContact(options.pool, vars.orderId);
     const to = row.channel === 'email' ? contact?.email : contact?.phone;
     if (!to) return failRow(row, 'contact_missing');
 
-    const rendered = renderTemplate(template, vars);
     return {
       id: row.id,
       venueId: row.venueId,
       channel: row.channel,
       recipient: to,
       retryable: true,
-      message: {
-        to,
-        subject: rendered.subject,
-        html: rendered.html,
-        text: rendered.text,
-      },
+      message: { to, ...rendered },
     };
   }
 

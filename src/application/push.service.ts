@@ -1,12 +1,20 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { AppError, type DbPool } from '@barpraza/service-kit';
 import { alertPayload, type StaffAlert } from '../domain/alerts.js';
-import { guestExpiresAt, isAllowedEndpoint, readyPayload, type SubscribeInput } from '../domain/push.js';
+import {
+  customerPayload,
+  guestExpiresAt,
+  isAllowedEndpoint,
+  readyPayload,
+  type CustomerPush,
+  type SubscribeInput,
+} from '../domain/push.js';
 import {
   deleteSubscription,
   deleteSubscriptions,
   findOrderTracking,
   deleteStaffSubscriptions,
+  findCustomerSubscriptions,
   findReadySubscriptions,
   findStaffSubscriptions,
   purgePush,
@@ -105,6 +113,12 @@ export function createPushService(deps: PushServiceDeps) {
       if (!tracking) return { sent: 0, removed: 0 };
       const devices = await findReadySubscriptions(deps.pool, orderId, tracking.customerId, now());
       return sendTo(devices, ({ locale }) => readyPayload({ locale, orderNumber: tracking.orderNumber, orderId }));
+    },
+
+    /** Pushes a message to every device of a customer. */
+    async notifyCustomer(customerId: string, message: CustomerPush): Promise<{ sent: number; removed: number }> {
+      const payload = customerPayload(message);
+      return sendTo(await findCustomerSubscriptions(deps.pool, customerId), () => payload);
     },
 
     /** Pushes an alert to every device of the staff with one of these roles. */

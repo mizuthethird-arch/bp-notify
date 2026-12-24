@@ -17,7 +17,7 @@ import { buildApp } from '../src/app.js';
 import { webhookDeps } from './helpers/webhook-deps.js';
 import { createAlertService, type AlertService } from '../src/application/alerts.service.js';
 import { createRetryWorker } from '../src/application/retry.worker.js';
-import type { AlertRulesInput, StaffAlert } from '../src/domain/alerts.js';
+import { DEFAULT_ALERT_RULES, type AlertRulesInput, type StaffAlert } from '../src/domain/alerts.js';
 import { createNotifyService } from '../src/application/notify.service.js';
 import { markLateAlerted } from '../src/infrastructure/alerts.repository.js';
 import { saveOrderTracking } from '../src/infrastructure/push.repository.js';
@@ -103,7 +103,12 @@ beforeAll(async () => {
     broker,
     undefined,
     { service: alerts, auth, allowedOrigins: [ORIGIN], csrfCookie: 'bp_csrf' },
-    { service: { send: () => Promise.resolve(null) }, reviews: { send: () => Promise.resolve('no_consent') }, auth },
+    {
+      service: { send: () => Promise.resolve(null) },
+      reviews: { send: () => Promise.resolve('no_consent') },
+      direct: { send: () => Promise.resolve('invalid') },
+      auth,
+    },
     webhookDeps,
   );
 });
@@ -132,7 +137,7 @@ describe('GET /api/v1/alert-rules', () => {
       .set('Cookie', `bp_staff=${await owner()}`);
     expect(res.status).toBe(200);
     expectMatchesOpenApi(res, 'notify', 'getAlertRules');
-    expect(res.body.rules).toHaveLength(10);
+    expect(res.body.rules).toHaveLength(11);
     expect(res.body.quiet_hours).toBeNull();
     const late = res.body.rules.find((rule: Rule) => rule.event === 'order.late' && rule.channel === 'sound');
     expect(late).toMatchObject({ channel: 'sound', threshold_min: 10, enabled: true });
@@ -147,7 +152,7 @@ describe('GET /api/v1/alert-rules', () => {
     const second = await request(app).get('/api/v1/alert-rules').set('Cookie', cookie);
     expect(second.body).toEqual(first.body);
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS n FROM staff_alert_rules');
-    expect(rows[0]?.['n']).toBe(10);
+    expect(rows[0]?.['n']).toBe(11);
   });
 
   it('registers no route the contract does not declare', () => {
@@ -381,6 +386,23 @@ describe('late orders', () => {
     await track('ord-1', 20);
     await Promise.all([alerts.raiseLateOrders(), alerts.raiseLateOrders()]);
     expect(await raised()).toHaveLength(1);
+  });
+
+  it('creates the default rules again after a deadlock, and fails on any other error', async () => {
+    const real = db.pool.query.bind(db.pool);
+    const failInsertsWith = (error: Error) => {
+      const spy = vi.spyOn(db.pool, 'query');
+      spy.mockImplementation(((sql: string, values: unknown[]) => {
+        if (!sql.includes('INSERT IGNORE INTO staff_alert_rules')) return real(sql, values);
+        spy.mockRestore();
+        return Promise.reject(error);
+      }) as never);
+    };
+    failInsertsWith(Object.assign(new Error('Deadlock found'), { code: 'ER_LOCK_DEADLOCK' }));
+    expect((await alerts.settings()).rules).toHaveLength(DEFAULT_ALERT_RULES.length);
+    await db.pool.query('DELETE FROM staff_alert_rules');
+    failInsertsWith(new Error('no connection'));
+    await expect(alerts.settings()).rejects.toThrow('no connection');
   });
 
   it('counts the minutes from the clock when no time is given', async () => {
