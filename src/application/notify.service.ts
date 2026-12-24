@@ -165,15 +165,13 @@ export function createNotifyService(deps: NotifyServiceDeps) {
     if (event.type === 'order.created') {
       const contact = extractOrderContact(event);
       if (contact) await saveOrderContact(tx, contact);
-      return contact;
+      return contact && { ...contact, orderNumber: event.data.number };
     }
-    if (event.type === 'order.status_changed' && event.data.to === 'ready') {
-      return findOrderContact(tx, event.data.order_id);
-    }
-    if (event.type === 'order.cancelled') {
-      return findOrderContact(tx, event.data.order_id);
-    }
-    if (event.type === 'order.collected') {
+    if (
+      event.type === 'order.cancelled' ||
+      event.type === 'order.collected' ||
+      (event.type === 'order.status_changed' && event.data.to === 'ready')
+    ) {
       const contact = await findOrderContact(tx, event.data.order_id);
       const tracking = await findOrderTracking(tx, event.data.order_id);
       return contact && tracking ? { ...contact, orderNumber: tracking.orderNumber } : null;

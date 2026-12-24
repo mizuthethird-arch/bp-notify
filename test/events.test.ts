@@ -141,8 +141,19 @@ describe('eventToNotificationIntent', () => {
     expect(extractOrderContact(ready)).toBeNull();
     expect(eventToNotificationIntent(ready, '', null)).toBeNull();
     expect(eventToNotificationIntent(cancelled, '', null)).toBeNull();
-    expect(
-      eventToNotificationIntent(cancelled, '', { email: 'a@b.test', customerId: null, locale: 'es' })?.variables,
-    ).toEqual({ orderId: 'ord-x', reason: '' });
+    const contact = { email: 'a@b.test', customerId: null, locale: 'es' as const, orderNumber: 45 };
+    expect(eventToNotificationIntent(cancelled, '', contact)?.variables).toEqual({
+      orderId: 'ord-x',
+      orderNumber: '45',
+      reason: '-',
+    });
+    const cancelledFor = (reason: string, locale: 'es' | 'gl') => {
+      const event = envelope('order.cancelled', 'ordering', { order_id: 'ord-x', reason, cancelled_by: null });
+      return eventToNotificationIntent(event, '', { ...contact, locale })?.variables['reason'];
+    };
+    expect(cancelledFor('stock_refused', 'es')).toBe('se ha agotado un plato');
+    expect(cancelledFor('saga_failed', 'gl')).toBe('non puidemos confirmalo');
+    expect(cancelledFor('Cerramos antes', 'gl')).toBe('Cerramos antes');
+    expect(eventToNotificationIntent(ready, '', contact)?.variables).toEqual({ orderId: 'ord-x', orderNumber: '45' });
   });
 });
