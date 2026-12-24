@@ -20,7 +20,9 @@ import { createProviderWebhooksService } from './application/provider-webhooks.s
 import { createPushService } from './application/push.service.js';
 import { createReviewMessagesService } from './application/review-messages.service.js';
 import { createSupplierMessagesService } from './application/supplier-messages.service.js';
+import { forgetOldNotifications } from './application/retention.js';
 import { createRetryWorker } from './application/retry.worker.js';
+import { startDailyJob } from './infrastructure/daily-job.js';
 import { loadNotifyConfig } from './config.js';
 import { startNotifyConsumer } from './consumers/notify.consumer.js';
 import { safeErrorMeta } from './domain/error-meta.js';
@@ -164,9 +166,15 @@ const server = buildApp(
   logger.info({ port: config.PORT }, 'listening');
 });
 
+const retention = startDailyJob({
+  name: 'retention',
+  isOn: config.RETENTION === 'on',
+  logger,
+  run: () => forgetOldNotifications(pool, config.CONTACT_RETENTION_DAYS),
+});
 listenForShutdown({
   server,
   pool,
   logger,
-  consumers: [consumer, retryWorker, relay, { stop: () => broker.close() }],
+  consumers: [retention, consumer, retryWorker, relay, { stop: () => broker.close() }],
 });
