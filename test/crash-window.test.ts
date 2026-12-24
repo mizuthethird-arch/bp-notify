@@ -7,6 +7,7 @@ import { createNotifyService } from '../src/application/notify.service.js';
 import { createRetryWorker } from '../src/application/retry.worker.js';
 import { startNotifyConsumer } from '../src/consumers/notify.consumer.js';
 import { startOwnRabbit } from './helpers/own-rabbit.js';
+import { trackOrder } from './helpers/track-order.js';
 
 let mysql: MysqlHandle;
 let rabbit: RabbitHandle;
@@ -255,6 +256,7 @@ describe('crash window, non-retryable, template_missing, and secrecy (R1-R4, F2,
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-notpl', 'venue-1', 'notpl@example.com', null, 'es')",
     );
+    await trackOrder(db.pool, 'ord-notpl');
     await db.pool.query(
       `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
        VALUES ('n-tpl-gone', 'venue-1', null, REPEAT('t', 64), 'email', 'order_ready', 'es', 'queued', 0, DATE_SUB(NOW(3), INTERVAL 1 SECOND), ?)`,
