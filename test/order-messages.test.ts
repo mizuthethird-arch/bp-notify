@@ -242,7 +242,7 @@ describe('the erasure of a customer', () => {
   it('forgets the opt-in and the phone', async () => {
     await optIn();
     await createOrder();
-    const event = envelope('customer.erasure_requested', { customer_id: 'cus-1' });
+    const event = envelope('customer.erasure_requested', { customer_id: 'cus-1', request_id: 'req-1' });
     await withTransaction(db.pool, (tx) => services().notify.prepareEvent(event, tx));
     for (const table of ['whatsapp_opt_ins', 'order_contacts', 'notifications']) {
       const [found] = await db.pool.query<RowDataPacket[]>(`SELECT 1 FROM ${table}`);
