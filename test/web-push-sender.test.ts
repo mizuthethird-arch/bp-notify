@@ -27,7 +27,7 @@ beforeAll(async () => {
     req.on('end', () => {
       seen.push({ path: req.url ?? '', headers: req.headers, length: Buffer.concat(chunks).length });
       const code = Number(req.url?.slice(1)) || 201;
-      res.writeHead(code).end();
+      res.writeHead(code, code === 302 ? { location: '/201' } : {}).end();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -51,6 +51,12 @@ describe('createWebPushSender', () => {
 
   it('throws a short code with no address for any other answer', async () => {
     await expect(sender.send(target(port, '/500'), 'x')).rejects.toThrow(/^push_500$/);
+  });
+
+  it('does not follow a redirect of the push service to another address', async () => {
+    const before = seen.length;
+    await expect(sender.send(target(port, '/302'), 'x')).rejects.toThrow(/^push_failed$/);
+    expect(seen.slice(before).map(({ path }) => path)).toEqual(['/302']);
   });
 
   it('throws push_failed when the push service cannot be reached', async () => {
