@@ -84,6 +84,23 @@ describe('eventToNotificationIntent', () => {
     expect(intent).toBeNull();
   });
 
+  it('builds a receipt when the order is collected, only with a stored email', () => {
+    const collected = envelope('order.collected', 'ordering', {
+      order_id: 'ord-1',
+      customer_id: null,
+      total_cents: 1250,
+    });
+    const contact = { email: 'ana@example.com', customerId: null, locale: 'gl' as const, orderNumber: 45 };
+    expect(eventToNotificationIntent(collected, 'salt', contact)).toMatchObject({
+      template: 'order_receipt',
+      recipient: 'ana@example.com',
+      locale: 'gl',
+      variables: { orderId: 'ord-1', orderNumber: '45', total: '12,50\u00a0€' },
+    });
+    expect(eventToNotificationIntent(collected, 'salt', { ...contact, email: null })).toBeNull();
+    expect(eventToNotificationIntent(collected, 'salt', null)).toBeNull();
+  });
+
   it('builds a data_export intent for customer.export_ready in the event locale', () => {
     const intent = eventToNotificationIntent(
       envelope('customer.export_ready', 'customers', {

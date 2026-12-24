@@ -11,9 +11,8 @@ import {
 import { LOW_RATING } from '../domain/alerts.js';
 import { safeSendError } from '../domain/error-meta.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../domain/retry.js';
-import { renderTemplate } from '../domain/templates.js';
 import { setOrderStatus } from '../infrastructure/alerts.repository.js';
-import { deletePushByCustomer, saveOrderTracking } from '../infrastructure/push.repository.js';
+import { deletePushByCustomer, findOrderTracking, saveOrderTracking } from '../infrastructure/push.repository.js';
 import { deleteConsentsByCustomer, upsertConsent } from '../infrastructure/consents.repository.js';
 import {
   deleteOrderContactsByCustomer,
@@ -32,7 +31,7 @@ import {
   scheduleNotificationRetry,
 } from '../infrastructure/notifications.repository.js';
 import { deleteOptIn } from '../infrastructure/opt-ins.repository.js';
-import { findTemplate } from '../infrastructure/templates.repository.js';
+import { renderStored } from '../infrastructure/templates.repository.js';
 import type { IsEnabled } from '../infrastructure/flags.js';
 import type { MailMessage, MailSender } from '../ports/mail.js';
 import type { SmsSender } from '../ports/sms.js';
@@ -146,10 +145,9 @@ export function createNotifyService(deps: NotifyServiceDeps) {
 
     if (retryable) return { id, job: null };
 
-    const template = await findTemplate(tx, intent.template, intent.channel, intent.locale);
-    if (!template) return { id, job: null };
+    const rendered = await renderStored(tx, intent.template, intent.channel, intent.locale, intent.variables);
+    if (!rendered) return { id, job: null };
 
-    const rendered = renderTemplate(template, intent.variables);
     return {
       id,
       job: {
@@ -158,12 +156,7 @@ export function createNotifyService(deps: NotifyServiceDeps) {
         channel: intent.channel,
         recipient: intent.recipient,
         retryable: false,
-        message: {
-          to: intent.recipient,
-          subject: rendered.subject,
-          html: rendered.html,
-          text: rendered.text,
-        },
+        message: { to: intent.recipient, ...rendered },
       },
     };
   }
@@ -179,6 +172,11 @@ export function createNotifyService(deps: NotifyServiceDeps) {
     }
     if (event.type === 'order.cancelled') {
       return findOrderContact(tx, event.data.order_id);
+    }
+    if (event.type === 'order.collected') {
+      const contact = await findOrderContact(tx, event.data.order_id);
+      const tracking = await findOrderTracking(tx, event.data.order_id);
+      return contact && tracking ? { ...contact, orderNumber: tracking.orderNumber } : null;
     }
     return null;
   }

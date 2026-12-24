@@ -16,6 +16,11 @@ const ALERTS: Array<[StaffAlert, string, string]> = [
     'Un cliente pide borrar sus datos. Plazo: 20/1/2027',
     'Un cliente pide borrar os seus datos. Prazo: 20/1/2027',
   ],
+  [
+    { event: 'reservation.created', reservationId: 'r', partySize: 4, startsAt: '2027-01-20T20:00:00Z' },
+    'Reserva nueva: 20/1, 21:00, 4 personas',
+    'Reserva nova: 20/1, 21:00, 4 persoas',
+  ],
 ];
 
 describe('alertPayload', () => {

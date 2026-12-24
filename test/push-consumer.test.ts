@@ -172,6 +172,22 @@ describe('web push from order events', () => {
     expect(sender.send).not.toHaveBeenCalled();
   });
 
+  it('queues a receipt when the order is collected, only for an order with an email', async () => {
+    const collected = (orderId: string) =>
+      envelope('order.collected', 'ordering', { order_id: orderId, customer_id: null, total_cents: 1200 });
+    await publish(created('ord-7', { customer_email: 'ana@example.test' }));
+    await publish(collected('ord-7'));
+    await publish(created('ord-8'));
+    await publish(collected('ord-8'));
+    await vi.waitFor(async () => expect(await count('inbox')).toBe(4));
+    const [rows] = await db.pool.query<RowDataPacket[]>(
+      "SELECT status, variables FROM notifications WHERE template = 'order_receipt'",
+    );
+    expect(rows).toEqual([
+      { status: 'queued', variables: { orderId: 'ord-7', orderNumber: '45', total: '12,00\u00a0€' } },
+    ]);
+  });
+
   it('deletes the push data of a customer who asks for erasure', async () => {
     await publish(created('ord-3'));
     await vi.waitFor(async () => expect(await count('order_tracking')).toBe(1));
@@ -236,6 +252,14 @@ describe('alerts on the phones of staff', () => {
         order_ids: [],
       }),
       { body: 'Un cliente pide borrar sus datos. Plazo: 21/1/2027', url: '/clientes' },
+    ],
+    [
+      envelope('reservation.created', 'booking', {
+        reservation_id: 'res-1',
+        party_size: 4,
+        starts_at: '2027-01-20T20:00:00.000Z',
+      }),
+      { body: 'Reserva nueva: 20/1, 21:00, 4 personas', url: '/reservas' },
     ],
     [created('ord-9'), { body: 'Pedido nuevo #45', url: '/console' }],
   ])('pushes an event whose rule is on', async (event, expected) => {

@@ -8,6 +8,7 @@ export const ALERT_EVENTS = [
   'stock.low',
   'print.failed',
   'customer.erasure_requested',
+  'reservation.created',
 ] as const;
 export const ALERT_CHANNELS = ['sound', 'push'] as const;
 
@@ -46,13 +47,14 @@ function rulesOf(event: AlertEvent, roles: string[], sound: boolean, threshold =
   ];
 }
 
-/** The rules every venue starts with. Push stays off until the owner turns it on. */
+/** The rules every venue starts with. Push stays off until the owner turns it on, except for a new reservation, which has no other alert. */
 export const DEFAULT_ALERT_RULES: readonly DefaultAlertRule[] = [
   ...rulesOf('order.created', ALL_ROLES, true),
   ...rulesOf('order.late', ALL_ROLES, true, LATE_MIN),
   ...rulesOf('stock.low', OWNER, false),
   ...rulesOf('print.failed', ALL_ROLES, true),
   ...rulesOf('customer.erasure_requested', OWNER, false),
+  { event: 'reservation.created', channel: 'push', threshold_min: 0, roles: OWNER, enabled: true },
 ];
 
 const timeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
@@ -93,7 +95,8 @@ export type StaffAlert =
   | { event: 'order.late'; orderId: string; number: number; minutes: number }
   | { event: 'stock.low'; stockItemId: string; onHand: string; minLevel: string }
   | { event: 'print.failed'; printerId: string }
-  | { event: 'customer.erasure_requested'; requestId: string; dueAt: string };
+  | { event: 'customer.erasure_requested'; requestId: string; dueAt: string }
+  | { event: 'reservation.created'; reservationId: string; partySize: number; startsAt: string };
 
 /** The alert of a consumed event, or null when it raises none. Late orders come from the clock instead. */
 export function alertOf(event: EventEnvelope): StaffAlert | null {
@@ -111,6 +114,13 @@ export function alertOf(event: EventEnvelope): StaffAlert | null {
       return { event: event.type, printerId: event.data.printer_id };
     case 'customer.erasure_requested':
       return { event: event.type, requestId: event.data.request_id, dueAt: event.data.due_at };
+    case 'reservation.created':
+      return {
+        event: event.type,
+        reservationId: event.data.reservation_id,
+        partySize: event.data.party_size,
+        startsAt: event.data.starts_at,
+      };
     default:
       return null;
   }
@@ -118,6 +128,16 @@ export function alertOf(event: EventEnvelope): StaffAlert | null {
 
 function dayOf(iso: string): string {
   return new Date(iso).toLocaleDateString('es-ES', { timeZone: VENUE_TIME_ZONE });
+}
+
+function momentOf(iso: string): string {
+  return new Date(iso).toLocaleString('es-ES', {
+    timeZone: VENUE_TIME_ZONE,
+    day: 'numeric',
+    month: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 function bodyOf(alert: StaffAlert, locale: Locale): string {
@@ -139,6 +159,8 @@ function bodyOf(alert: StaffAlert, locale: Locale): string {
       return gl
         ? `Un cliente pide borrar os seus datos. Prazo: ${dayOf(alert.dueAt)}`
         : `Un cliente pide borrar sus datos. Plazo: ${dayOf(alert.dueAt)}`;
+    case 'reservation.created':
+      return `Reserva ${gl ? 'nova' : 'nueva'}: ${momentOf(alert.startsAt)}, ${String(alert.partySize)} ${gl ? 'persoas' : 'personas'}`;
   }
 }
 
@@ -154,6 +176,8 @@ function targetOf(alert: StaffAlert): { url: string; tag: string } {
       return { url: '/ajustes/impresoras', tag: `printer-${alert.printerId}` };
     case 'customer.erasure_requested':
       return { url: '/clientes', tag: `request-${alert.requestId}` };
+    case 'reservation.created':
+      return { url: '/reservas', tag: `reservation-${alert.reservationId}` };
   }
 }
 

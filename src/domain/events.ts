@@ -102,11 +102,13 @@ function buildIntent(params: {
   };
 }
 
+const euros = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
+
 /** Maps a domain event to a notification intent, or null if the event does not trigger one. */
 export function eventToNotificationIntent(
   event: EventEnvelope,
   salt = '',
-  storedContact?: Pick<StoredOrderContact, 'email' | 'customerId' | 'locale'> | null,
+  storedContact?: (Pick<StoredOrderContact, 'email' | 'customerId' | 'locale'> & { orderNumber?: number }) | null,
 ): NotificationIntent | null {
   if (event.type === 'order.created') {
     const contact = extractOrderContact(event);
@@ -153,6 +155,24 @@ export function eventToNotificationIntent(
       locale: storedContact.locale,
       storeVariables: true,
       variables: { orderId: event.data.order_id, reason: event.data.reason ?? '' },
+    });
+  }
+
+  if (event.type === 'order.collected') {
+    if (!storedContact?.email) return null;
+    return buildIntent({
+      venueId: event.venue_id,
+      customerId: storedContact.customerId,
+      recipient: storedContact.email,
+      salt,
+      template: 'order_receipt',
+      locale: storedContact.locale,
+      storeVariables: true,
+      variables: {
+        orderId: event.data.order_id,
+        orderNumber: String(storedContact.orderNumber),
+        total: euros.format(event.data.total_cents / 100),
+      },
     });
   }
 

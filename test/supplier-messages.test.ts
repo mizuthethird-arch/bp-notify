@@ -58,7 +58,7 @@ function buildTestApp() {
     broker,
     undefined,
     alerts,
-    { service, reviews, auth },
+    { service, reviews, direct: { send: () => Promise.resolve('invalid' as const) }, auth },
     webhookDeps,
   );
 }

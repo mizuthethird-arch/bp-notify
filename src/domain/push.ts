@@ -78,6 +78,16 @@ export function readyPayload(input: { locale: Locale; orderNumber: number; order
   });
 }
 
+export interface CustomerPush {
+  body: string;
+  url: string;
+  /** A repeated message with the same tag replaces the one on the phone. */
+  tag: string;
+}
+
+/** The JSON a browser shows for a message to a customer. */
+export const customerPayload = (message: CustomerPush): string => JSON.stringify({ title: 'Bar Praza', ...message });
+
 /** When a guest subscription stops: 24 hours after the pickup time. */
 export function guestExpiresAt(pickupAt: Date): Date {
   return new Date(pickupAt.getTime() + GUEST_GRACE_MS);

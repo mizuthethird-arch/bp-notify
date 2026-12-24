@@ -151,6 +151,15 @@ export async function findReadySubscriptions(
   return rows.map(toReadySubscription);
 }
 
+/** The devices of a customer. */
+export async function findCustomerSubscriptions(db: Db, customerId: string): Promise<ReadySubscription[]> {
+  const [rows] = await db.query<RowDataPacket[]>(
+    "SELECT id, endpoint, p256dh, auth, locale FROM push_subscriptions WHERE kind = 'customer' AND scope = ? ORDER BY created_at, id",
+    [customerId],
+  );
+  return rows.map(toReadySubscription);
+}
+
 /** The devices of the staff of a venue with one of these roles. */
 export async function findStaffSubscriptions(
   db: Db,

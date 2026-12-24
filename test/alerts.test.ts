@@ -103,7 +103,12 @@ beforeAll(async () => {
     broker,
     undefined,
     { service: alerts, auth, allowedOrigins: [ORIGIN], csrfCookie: 'bp_csrf' },
-    { service: { send: () => Promise.resolve(null) }, reviews: { send: () => Promise.resolve('no_consent') }, auth },
+    {
+      service: { send: () => Promise.resolve(null) },
+      reviews: { send: () => Promise.resolve('no_consent') },
+      direct: { send: () => Promise.resolve('invalid') },
+      auth,
+    },
     webhookDeps,
   );
 });
@@ -132,7 +137,7 @@ describe('GET /api/v1/alert-rules', () => {
       .set('Cookie', `bp_staff=${await owner()}`);
     expect(res.status).toBe(200);
     expectMatchesOpenApi(res, 'notify', 'getAlertRules');
-    expect(res.body.rules).toHaveLength(10);
+    expect(res.body.rules).toHaveLength(11);
     expect(res.body.quiet_hours).toBeNull();
     const late = res.body.rules.find((rule: Rule) => rule.event === 'order.late' && rule.channel === 'sound');
     expect(late).toMatchObject({ channel: 'sound', threshold_min: 10, enabled: true });
@@ -147,7 +152,7 @@ describe('GET /api/v1/alert-rules', () => {
     const second = await request(app).get('/api/v1/alert-rules').set('Cookie', cookie);
     expect(second.body).toEqual(first.body);
     const [rows] = await db.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS n FROM staff_alert_rules');
-    expect(rows[0]?.['n']).toBe(10);
+    expect(rows[0]?.['n']).toBe(11);
   });
 
   it('registers no route the contract does not declare', () => {
