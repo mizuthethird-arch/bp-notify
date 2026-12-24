@@ -176,10 +176,17 @@ describe('web push from order events', () => {
     const collected = (orderId: string) =>
       envelope('order.collected', 'ordering', { order_id: orderId, customer_id: null, total_cents: 1200 });
     await publish(created('ord-7', { customer_email: 'ana@example.test' }));
-    await publish(collected('ord-7'));
     await publish(created('ord-8'));
-    await publish(collected('ord-8'));
-    await vi.waitFor(async () => expect(await count('inbox')).toBe(4));
+    await vi.waitFor(async () => expect(await count('order_tracking')).toBe(2), 10_000);
+    const events = [collected('ord-8'), collected('ord-7')];
+    for (const event of events) await publish(event);
+    const handled = async () => {
+      const [rows] = await db.pool.query<RowDataPacket[]>('SELECT 1 FROM inbox WHERE message_id IN (?)', [
+        events.map((event) => event.id),
+      ]);
+      return rows.length;
+    };
+    await vi.waitFor(async () => expect(await handled()).toBe(2), 10_000);
     const [rows] = await db.pool.query<RowDataPacket[]>(
       "SELECT status, variables FROM notifications WHERE template = 'order_receipt'",
     );
