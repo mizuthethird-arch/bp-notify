@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createNotifyService } from '../src/application/notify.service.js';
 import { createRetryWorker } from '../src/application/retry.worker.js';
 import type { MailMessage } from '../src/ports/mail.js';
+import { trackOrder } from './helpers/track-order.js';
 
 let mysql: MysqlHandle;
 let db: TestDatabase;
@@ -47,9 +48,11 @@ describe('retry worker (T210)', () => {
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-due', 'venue-1', 'due@example.com', 'c-1', 'gl')",
     );
+    await trackOrder(db.pool, 'ord-due');
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-future', 'venue-1', 'future@example.com', 'c-2', 'es')",
     );
+    await trackOrder(db.pool, 'ord-future');
     await db.pool.query(
       `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
        VALUES (?, 'venue-1', 'c-1', REPEAT('a', 64), 'email', 'order_ready', 'gl', 'queued', 1, DATE_SUB(NOW(), INTERVAL 1 MINUTE), ?)`,
@@ -99,6 +102,7 @@ describe('retry worker (T210)', () => {
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-lock', 'venue-1', 'lock@example.com', null, 'es')",
     );
+    await trackOrder(db.pool, 'ord-lock');
     await db.pool.query(
       `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
        VALUES ('n-lock', 'venue-1', null, REPEAT('c', 64), 'email', 'order_ready', 'es', 'queued', 1, DATE_SUB(NOW(), INTERVAL 1 MINUTE), ?)`,
@@ -138,6 +142,7 @@ describe('retry worker (T210)', () => {
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-3x', 'venue-1', '3x@example.com', null, 'es')",
     );
+    await trackOrder(db.pool, 'ord-3x');
     await db.pool.query(
       `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
        VALUES ('n-3x', 'venue-1', null, REPEAT('d', 64), 'email', 'order_ready', 'es', 'queued', 3, DATE_SUB(NOW(), INTERVAL 1 MINUTE), ?)`,
@@ -186,9 +191,11 @@ describe('retry worker (T210)', () => {
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale, created_at) VALUES ('old-1', 'venue-1', 'old@example.com', null, 'es', DATE_SUB(NOW(), INTERVAL 91 DAY))",
     );
+    await trackOrder(db.pool, 'old-1');
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale, created_at) VALUES ('new-1', 'venue-1', 'new@example.com', null, 'es', DATE_SUB(NOW(), INTERVAL 10 DAY))",
     );
+    await trackOrder(db.pool, 'new-1');
 
     const worker = createRetryWorker({
       pool: db.pool,
@@ -281,6 +288,7 @@ describe('retry worker (T210)', () => {
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-str', 'venue-1', 'str@example.com', null, 'es')",
     );
+    await trackOrder(db.pool, 'ord-str');
     await db.pool.query(
       `INSERT INTO notifications (id, venue_id, customer_id, recipient_hash, channel, template, locale, status, attempts, next_retry_at, variables)
        VALUES ('n-str', 'venue-1', null, REPEAT('f', 64), 'email', 'order_ready', 'es', 'queued', 0, DATE_SUB(NOW(), INTERVAL 1 MINUTE), ?)`,

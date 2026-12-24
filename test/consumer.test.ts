@@ -11,6 +11,7 @@ import {
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NOTIFY_QUEUE, startNotifyConsumer } from '../src/consumers/notify.consumer.js';
+import { trackOrder } from './helpers/track-order.js';
 
 let mysql: MysqlHandle;
 let rabbit: RabbitHandle;
@@ -187,6 +188,7 @@ describe('notify.events consumer', () => {
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-2', 'venue-1', 'ready@barpraza.gal', null, 'gl')",
     );
+    await trackOrder(db.pool, 'ord-2');
     const event = envelope('order.status_changed', 'ordering', {
       order_id: 'ord-2',
       from: 'preparing',
@@ -208,6 +210,7 @@ describe('notify.events consumer', () => {
     await db.pool.query(
       "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-3', 'venue-1', 'cancel@barpraza.gal', null, 'es')",
     );
+    await trackOrder(db.pool, 'ord-3');
     const event = envelope('order.cancelled', 'ordering', {
       order_id: 'ord-3',
       reason: 'out_of_stock',

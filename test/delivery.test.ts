@@ -8,6 +8,7 @@ import { createSmtpMailSender } from '../src/adapters/providers/smtp-mail.js';
 import { createNotifyService } from '../src/application/notify.service.js';
 import { createRetryWorker } from '../src/application/retry.worker.js';
 import { DEFAULT_RETRY_DELAYS_MS, nextRetryDecision } from '../src/domain/retry.js';
+import { trackOrder } from './helpers/track-order.js';
 
 let mysql: MysqlHandle;
 let db: TestDatabase;
@@ -109,6 +110,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
         await conn.query(
           "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-99', 'venue-1', 'ord99@example.com', null, 'es')",
         );
+        await trackOrder(conn, 'ord-99');
         await service.prepareEvent(
           {
             id: randomUUID(),
@@ -127,7 +129,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await worker.runTick();
 
       expect(smtp.received).toHaveLength(1);
-      expect(smtp.received[0]).toContain('ord-99');
+      expect(smtp.received[0]).toContain('#45');
 
       const [rows] = await db.pool.query<RowDataPacket[]>('SELECT status, attempts, provider_id FROM notifications');
       expect(rows).toHaveLength(1);
@@ -166,6 +168,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await conn.query(
         "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
       );
+      await trackOrder(conn, 'ord-fail');
       await service.prepareEvent(
         {
           id: randomUUID(),
@@ -310,6 +313,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await conn.query(
         "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
       );
+      await trackOrder(conn, 'ord-fail');
       await service.prepareEvent(
         {
           id: randomUUID(),
@@ -363,6 +367,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await conn.query(
         "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-fail', 'venue-1', 'fail@example.com', null, 'es')",
       );
+      await trackOrder(conn, 'ord-fail');
       await service.prepareEvent(
         {
           id: randomUUID(),
@@ -480,6 +485,9 @@ describe('delivery, SMTP mail sender, and retries', () => {
     expect(sent.every((m) => m.to === 'real-user@example.com')).toBe(true);
     expect(sent[0]?.subject).toBe('Pedido #55 confirmado');
     expect(sent[1]?.subject).toBe('O teu pedido está listo para recoller');
+    expect(sent[1]?.html).toContain('O teu pedido #55 xa está listo');
+    expect(sent[2]?.html).toContain('O teu pedido #55 foi cancelado');
+    expect(sent.some(({ html }) => html.includes('ord-gl-1'))).toBe(false);
     expect(sent[2]?.html).toContain('&lt;script&gt;x&lt;/script&gt;');
     expect(sent[2]?.subject).not.toMatch(/[\r\n]/);
 
@@ -509,6 +517,7 @@ describe('delivery, SMTP mail sender, and retries', () => {
       await db.pool.query(
         "INSERT INTO order_contacts (order_id, venue_id, email, customer_id, locale) VALUES ('ord-e1', 'venue-1', 'del@example.com', 'cust-del', 'es')",
       );
+      await trackOrder(db.pool, 'ord-e1');
       const job = await service.prepareEvent(
         {
           id: randomUUID(),

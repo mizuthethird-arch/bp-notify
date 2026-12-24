@@ -102,13 +102,26 @@ function buildIntent(params: {
   };
 }
 
+const REASONS: Record<string, Record<Locale, string>> = {
+  stock_refused: { es: 'se ha agotado un plato', gl: 'esgotouse un prato' },
+  payment_failed: { es: 'no se pudo cobrar', gl: 'non se puido cobrar' },
+  payment_timeout: { es: 'el pago no llegó a tiempo', gl: 'o pagamento non chegou a tempo' },
+  saga_failed: { es: 'no pudimos confirmarlo', gl: 'non puidemos confirmalo' },
+};
+
+/** Writes the code of an automatic cancellation in words, and leaves what the staff wrote as it is. */
+function reasonText(reason: string | null, locale: Locale): string {
+  if (!reason) return '-';
+  return REASONS[reason]?.[locale] ?? reason;
+}
+
 const euros = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
 
 /** Maps a domain event to a notification intent, or null if the event does not trigger one. */
 export function eventToNotificationIntent(
   event: EventEnvelope,
   salt = '',
-  storedContact?: (Pick<StoredOrderContact, 'email' | 'customerId' | 'locale'> & { orderNumber?: number }) | null,
+  storedContact?: (Pick<StoredOrderContact, 'email' | 'customerId' | 'locale'> & { orderNumber: number }) | null,
 ): NotificationIntent | null {
   if (event.type === 'order.created') {
     const contact = extractOrderContact(event);
@@ -140,7 +153,7 @@ export function eventToNotificationIntent(
       template: 'order_ready',
       locale: storedContact.locale,
       storeVariables: true,
-      variables: { orderId: event.data.order_id },
+      variables: { orderId: event.data.order_id, orderNumber: String(storedContact.orderNumber) },
     });
   }
 
@@ -154,7 +167,11 @@ export function eventToNotificationIntent(
       template: 'order_cancelled',
       locale: storedContact.locale,
       storeVariables: true,
-      variables: { orderId: event.data.order_id, reason: event.data.reason ?? '' },
+      variables: {
+        orderId: event.data.order_id,
+        orderNumber: String(storedContact.orderNumber),
+        reason: reasonText(event.data.reason, storedContact.locale),
+      },
     });
   }
 
