@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { AppError, type DbPool } from '@barpraza/service-kit';
+import type { PoolConnection } from 'mysql2/promise';
 import { alertPayload, type StaffAlert } from '../domain/alerts.js';
 import {
   customerPayload,
@@ -128,8 +129,8 @@ export function createPushService(deps: PushServiceDeps) {
     },
 
     /** Forgets the devices of a person who left or changed role. They subscribe again from the panel. */
-    async forgetStaff(staffId: string): Promise<void> {
-      await deleteStaffSubscriptions(deps.pool, staffId);
+    async forgetStaff(staffId: string, tx: PoolConnection): Promise<void> {
+      await deleteStaffSubscriptions(tx, staffId);
     },
 
     /** Deletes expired devices and old tracking rows. */

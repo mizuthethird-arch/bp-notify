@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createBroker, createLogger, runMigrations, type Broker } from '@barpraza/service-kit';
+import { createBroker, createLogger, createPool, runMigrations, type Broker, type DbPool } from '@barpraza/service-kit';
 import {
   expectEventMatches,
   startMysql,
@@ -72,33 +72,40 @@ async function count(table: string): Promise<number> {
   return Number(rows[0]?.['n']);
 }
 
+/** Starts the consumer with every service on the same pool, as main does. */
+async function startConsumer(pool: DbPool) {
+  const pushService = createPushService({
+    pool,
+    sender,
+    venueId: 'venue-1',
+    allowedOrigins: defaultAllowedOrigins('real'),
+  });
+  const alertService = createAlertService({ pool, venueId: 'venue-1', push: pushService });
+  const consumer = await startNotifyConsumer({
+    broker,
+    pool,
+    logger: createLogger('silent'),
+    mailSender: { send: mail },
+    venueId: 'venue-1',
+    pushService,
+    alertService,
+    orderMessages: createOrderMessagesService({
+      pool,
+      recipientSalt: '',
+      isEnabled: () => Promise.resolve(true),
+    }),
+  });
+  return { alertService, stop: consumer.stop };
+}
+
 beforeAll(async () => {
   mysql = await startMysql();
   rabbit = await startOwnRabbit();
   db = await mysql.createDatabase();
   await runMigrations(db.pool, 'migrations');
   broker = createBroker(rabbit.url, { declareExchanges: true });
-  const pushService = createPushService({
-    pool: db.pool,
-    sender,
-    venueId: 'venue-1',
-    allowedOrigins: defaultAllowedOrigins('real'),
-  });
-  alerts = createAlertService({ pool: db.pool, venueId: 'venue-1', push: pushService });
-  const consumer = await startNotifyConsumer({
-    broker,
-    pool: db.pool,
-    logger: createLogger('silent'),
-    mailSender: { send: mail },
-    venueId: 'venue-1',
-    pushService,
-    alertService: alerts,
-    orderMessages: createOrderMessagesService({
-      pool: db.pool,
-      recipientSalt: '',
-      isEnabled: () => Promise.resolve(true),
-    }),
-  });
+  const consumer = await startConsumer(db.pool);
+  alerts = consumer.alertService;
   stopConsumer = consumer.stop;
 });
 
@@ -299,5 +306,45 @@ describe('alerts on the phones of staff', () => {
       expect(await phones()).toEqual(['renamed', 'stays']);
       expect(await count('inbox')).toBe(4);
     });
+  });
+
+  it('handles a burst of events with a pool of one connection', async () => {
+    await addPhone('gone');
+    await alerts.save({
+      rules: [{ event: 'stock.low', channel: 'sound', threshold_min: 0, enabled: true }],
+      quiet_hours: null,
+    });
+    await stopConsumer?.();
+    stopConsumer = undefined;
+    const events = [
+      envelope('stock.low', 'inventory', { stock_item_id: 'st-burst', on_hand: '2', min_level: '5' }),
+      created('ord-burst'),
+      audit('staff.removed', 'gone'),
+    ];
+    for (const event of events) await publish(event);
+
+    const pool = createPool({
+      DB_HOST: String(process.env['BP_TEST_MYSQL_HOST']),
+      DB_PORT: Number(process.env['BP_TEST_MYSQL_PORT']),
+      DB_USER: 'root',
+      DB_PASSWORD: String(process.env['BP_TEST_MYSQL_ROOT_PASSWORD']),
+      DB_NAME: db.name,
+      DB_CONNECTION_LIMIT: 1,
+    });
+    const consumer = await startConsumer(pool);
+    try {
+      await vi.waitFor(async () => {
+        const [rows] = await db.pool.query<RowDataPacket[]>('SELECT message_id FROM inbox');
+        expect(rows.map((row) => row['message_id'] as string).sort()).toEqual(events.map(({ id }) => id).sort());
+      }, 10_000);
+      const [alertRows] = await db.pool.query<RowDataPacket[]>(
+        "SELECT id FROM outbox WHERE type = 'alert.raised' AND payload LIKE '%st-burst%'",
+      );
+      expect(alertRows).toHaveLength(1);
+      expect(await phones()).toEqual([]);
+    } finally {
+      await pool.end();
+      await consumer.stop();
+    }
   });
 });

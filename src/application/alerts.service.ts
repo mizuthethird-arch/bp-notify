@@ -1,6 +1,7 @@
 import { createOutbox, withTransaction, type DbPool } from '@barpraza/service-kit';
 import type { PoolConnection } from 'mysql2/promise';
 import {
+  DEFAULT_ALERT_RULES,
   isQuiet,
   type AlertChannel,
   type AlertEvent,
@@ -102,8 +103,10 @@ export function createAlertService(deps: AlertServiceDeps) {
 
     /** Raises the alert the consoles sound for, inside the transaction of its event. New orders sound by themselves. */
     async sound(alert: StaffAlert, tx: PoolConnection): Promise<void> {
-      const rule = await activeRule(alert.event, 'sound');
-      if (!rule) return;
+      const isSoundRule = (rule: Pick<AlertRule, 'event' | 'channel'>) =>
+        rule.event === alert.event && rule.channel === 'sound';
+      const rule = (await listRules(tx, venueId)).find(isSoundRule) ?? DEFAULT_ALERT_RULES.find(isSoundRule);
+      if (!rule?.enabled) return;
       const { roles } = rule;
       if (alert.event === 'stock.low') {
         await outbox.enqueue(tx, 'alert.raised', { kind: 'low_stock', roles, stock_item_id: alert.stockItemId });

@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { createAuth, createLogger, runMigrations, type Broker } from '@barpraza/service-kit';
+import {
+  createAuth,
+  createLogger,
+  runMigrations,
+  withTransaction,
+  type Broker,
+  type DbPool,
+} from '@barpraza/service-kit';
 import {
   checkPermissionMatrix,
   expectMatchesOpenApi,
@@ -11,6 +18,7 @@ import {
   type TestJwks,
 } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
+import type { PoolConnection } from 'mysql2/promise';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
@@ -278,6 +286,58 @@ describe('alerts of staff', () => {
     await db.pool.query('DELETE FROM outbox');
     await turnOn('customer.erasure_requested', 'sound');
     expect(await sound(request)).toEqual([{ kind: 'data_request', roles: ['owner'] }]);
+  });
+
+  describe('inside the transaction of the event', () => {
+    const poolUsed = () => Promise.reject(new Error('the pool was used'));
+    const noPool = { query: poolUsed, execute: poolUsed, getConnection: poolUsed } as unknown as DbPool;
+    const onlyTx = createAlertService({ pool: noPool, venueId: VENUE, push });
+    const printFailed = { event: 'print.failed', printerId: 'pr-1' } as const;
+
+    const storeRule = (tx: PoolConnection, event: string, roles: string[], enabled: boolean, venueId = VENUE) =>
+      tx.query(
+        `INSERT INTO staff_alert_rules (id, venue_id, event, channel, threshold_min, roles, enabled)
+         VALUES (UUID(), ?, ?, 'sound', 0, ?, ?)`,
+        [venueId, event, JSON.stringify(roles), enabled],
+      );
+
+    it('uses the default rules of a venue without rules and stores none', async () => {
+      await withTransaction(db.pool, async (tx) => {
+        await onlyTx.sound(printFailed, tx);
+        await onlyTx.sound(stockLow, tx);
+      });
+      expect((await raised()).map((event) => event.data)).toEqual([
+        { kind: 'print_failed', roles: ['owner', 'floor', 'kitchen'] },
+      ]);
+      const [rows] = await db.pool.query<RowDataPacket[]>('SELECT id FROM staff_alert_rules');
+      expect(rows).toEqual([]);
+    });
+
+    it('prefers a stored rule, read in the same transaction, to the default one', async () => {
+      await withTransaction(db.pool, async (tx) => {
+        await storeRule(tx, 'stock.low', ['kitchen'], true);
+        await onlyTx.sound(stockLow, tx);
+      });
+      expect((await raised()).map((event) => event.data)).toEqual([
+        { kind: 'low_stock', roles: ['kitchen'], stock_item_id: 'st-1' },
+      ]);
+    });
+
+    it('raises nothing when the stored rule is off', async () => {
+      await withTransaction(db.pool, async (tx) => {
+        await storeRule(tx, 'print.failed', ['owner'], false);
+        await onlyTx.sound(printFailed, tx);
+      });
+      expect(await raised()).toEqual([]);
+    });
+
+    it('ignores the stored rule of another venue', async () => {
+      await withTransaction(db.pool, async (tx) => {
+        await storeRule(tx, 'print.failed', ['owner'], false, 'venue-2');
+        await onlyTx.sound(printFailed, tx);
+      });
+      expect(await raised()).toHaveLength(1);
+    });
   });
 
   it('raises nothing for a new order, which the console already hears', async () => {
