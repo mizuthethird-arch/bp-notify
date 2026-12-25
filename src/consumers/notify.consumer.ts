@@ -69,7 +69,7 @@ export async function startNotifyConsumer(options: NotifyConsumerOptions): Promi
       const { pushService, alertService, orderMessages } = options;
       if (event.type === 'order.created') await orderMessages?.onCreated(tx, event);
       const staffId = changedStaffId(event);
-      if (staffId) await pushService?.forgetStaff(staffId);
+      if (staffId) await pushService?.forgetStaff(staffId, tx);
       if (pushService && event.type === 'order.status_changed' && event.data.to === 'ready') {
         const orderId = event.data.order_id;
         if (!(await findOrderTracking(tx, orderId))) throw new Error('order.created has not arrived yet');

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { runMigrations } from '@barpraza/service-kit';
+import { runMigrations, withTransaction } from '@barpraza/service-kit';
 import { startMysql, type MysqlHandle, type TestDatabase } from '@barpraza/testing';
 import type { RowDataPacket } from 'mysql2';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -323,8 +323,20 @@ describe('notifyStaff', () => {
   it('forgets the phones of one person', async () => {
     await device(1, asStaff('ana'));
     await device(2, asStaff('eva'));
-    await service().forgetStaff('member-ana');
+    await withTransaction(db.pool, (tx) => service().forgetStaff('member-ana', tx));
     await service().notifyStaff(['owner'], stockLow);
     expect(endpoints()).toEqual(['https://fcm.googleapis.com/fcm/send/device-2']);
+  });
+
+  it('keeps the phones of a person when the transaction that forgets them rolls back', async () => {
+    await device(1, asStaff('ana'));
+    const failed = withTransaction(db.pool, async (tx) => {
+      await service().forgetStaff('member-ana', tx);
+      const [rows] = await tx.query<RowDataPacket[]>('SELECT id FROM push_subscriptions');
+      expect(rows).toEqual([]);
+      throw new Error('handler failed');
+    });
+    await expect(failed).rejects.toThrow('handler failed');
+    expect(await count('push_subscriptions')).toBe(1);
   });
 });
